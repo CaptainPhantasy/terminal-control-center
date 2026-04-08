@@ -1,19 +1,21 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
+# Python
 __pycache__/
 *.pyc
+*.pyo
+
+# Runtime data
+agents.json
+templates.json
+
+# Dotfiles
+.env*
+!.env.example
+
+# OS
+.DS_Store
+
+# Artifacts
+*.log
 *.backup
 *.zip
-agents.json
 test-screenshots/
-zip*/
-src/
-package.json
-tsconfig.json
-vite.config.ts
