@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Terminal Control Center</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='12' fill='%23252526'/><text x='14' y='68' font-family='monospace' font-size='60' fill='%236cb2f7'>$_</text></svg>">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
+    <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-search@0.13.0/lib/xterm-addon-search.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-unicode11@0.6.0/lib/xterm-addon-unicode11.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-webgl@0.16.0/lib/xterm-addon-webgl.js"></script>
+    <style>
+        :root {
+            --bg: #1e1e1e;
+            --bg-panel: #252526;
+            --bg-header: #2d2d2d;
+            --bg-input: #3c3c3c;
+            --text: #cccccc;
+            --text-bright: #ffffff;
+            --border: #333333;
+            --accent: #6cb2f7;
+            --accent-hover: #5a9de0;
+            --green: #89d185;
+            --red: #f48771;
+            --yellow: #dcdcaa;
+            --toast-bg: #323232;
+            --overlay-bg: rgba(0,0,0,0.7);
+            --sidebar-width: 280px;
+            --transition: 0.2s ease;
+        }
+        [data-theme="light"] {
+            --bg: #f5f5f5;
+            --bg-panel: #ffffff;
+            --bg-header: #e8e8e8;
+            --bg-input: #e0e0e0;
+            --text: #333333;
+            --text-bright: #000000;
+            --border: #d0d0d0;
+            --toast-bg: #e0e0e0;
+            --overlay-bg: rgba(255,255,255,0.7);
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            height: 100vh;
+            display: grid;
+            grid-template-columns: var(--sidebar-width) 1fr;
+            grid-template-rows: 1fr auto;
+            overflow: hidden;
+            transition: grid-template-columns var(--transition);
+        }
+        body.sidebar-collapsed { grid-template-columns: 0px 1fr; }
+        body.sidebar-collapsed .sidebar { transform: translateX(-100%); opacity: 0; pointer-events: none; }
+
+        /* ---- Sidebar ---- */
+        .sidebar {
+            background: var(--bg-panel);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            transition: transform var(--transition), opacity var(--transition);
+        }
+        .sidebar-section { padding: 16px; border-bottom: 1px solid var(--border); }
+        .sidebar-section h3 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text); margin-bottom: 10px; }
+        .form-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+        .form-group label { font-size: 0.8rem; color: var(--text); }
+        .form-group input, .form-group select {
+            background: var(--bg-input); border: 1px solid var(--border); color: var(--text-bright);
+            padding: 7px 8px; border-radius: 4px; font-size: 0.85rem; outline: none;
+        }
+        .form-group input:focus, .form-group select:focus { border-color: var(--accent); }
+        .btn {
+            background: var(--bg-input); color: var(--text-bright); border: 1px solid var(--border);
+            padding: 7px 12px; border-radius: 4px; cursor: pointer; font-size: 0.8rem; transition: background var(--transition);
+        }
+        .btn:hover { background: var(--border); }
+        .btn-accent { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+        .btn-accent:hover { background: var(--accent-hover); }
+        .btn-sm { padding: 3px 8px; font-size: 0.75rem; }
+        .btn-icon {
+            background: none; border: none; color: var(--text); cursor: pointer; padding: 2px 6px;
+            border-radius: 3px; font-size: 0.85rem; line-height: 1;
+        }
+        .btn-icon:hover { background: var(--bg-input); color: var(--text-bright); }
+
+        /* Agent list in sidebar */
+        .agent-list { list-style: none; }
+        .agent-list-item {
+            display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer;
+            font-size: 0.85rem; transition: background var(--transition);
+        }
+        .agent-list-item:hover { background: var(--bg-input); }
+        .agent-list-item.selected { background: var(--bg-input); outline: 1px solid var(--accent); }
+        .agent-list-item .dot {
+            width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0;
+        }
+        .agent-list-item .dot.running { background: var(--green); }
+        .agent-list-item .aname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+        .agent-list-item .pin-icon { font-size: 0.7rem; opacity: 0.5; }
+        .agent-list-item .tag-dots { display: flex; gap: 2px; }
+        .agent-list-item .tag-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.5; }
+        .agent-list-item .uptime-text { font-size: 0.65rem; opacity: 0.5; white-space: nowrap; }
+        .agent-list-item .select-check {
+            width: 14px; height: 14px; border: 1px solid var(--border); border-radius: 3px;
+            flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 0.6rem;
+        }
+        .agent-list-item .select-check.checked { background: var(--accent); border-color: var(--accent); color: #000; }
+
+        /* Tag filter */
+        .tag-filter { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+        .tag-chip {
+            padding: 2px 8px; border-radius: 10px; font-size: 0.7rem; cursor: pointer;
+            background: var(--bg-input); border: 1px solid var(--border); color: var(--text);
+        }
+        .tag-chip.active { background: var(--accent); color: #000; border-color: var(--accent); }
+
+        /* Bulk actions bar */
+        .bulk-bar {
+            display: none; padding: 8px; background: var(--bg-header); border-bottom: 1px solid var(--border);
+            gap: 6px; align-items: center; font-size: 0.8rem;
+        }
+        .bulk-bar.visible { display: flex; }
+
+        /* ---- Main content ---- */
+        .main-area {
+            display: flex; flex-direction: column; overflow: hidden;
+        }
+        .toolbar {
+            display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+            background: var(--bg-panel); border-bottom: 1px solid var(--border); flex-shrink: 0;
+        }
+        .toolbar .spacer { flex: 1; }
+        .view-toggle { display: flex; gap: 2px; }
+        .view-toggle button { padding: 4px 10px; }
+        .view-toggle button.active { background: var(--accent); color: #000; border-color: var(--accent); }
+
+        .layout-select { font-size: 0.75rem; }
+
+        .grid-container {
+            flex: 1; overflow-y: auto; padding: 16px;
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 16px;
+            align-content: start;
+        }
+        .grid-container.tab-view { grid-template-columns: 1fr; }
+        .grid-container.tab-view .terminal-frame { height: calc(100vh - 120px); }
+        .grid-container.layout-2x1 { grid-template-columns: repeat(2, 1fr); }
+        .grid-container.layout-3x1 { grid-template-columns: repeat(3, 1fr); }
+        .grid-container.layout-2x2 { grid-template-columns: repeat(2, 1fr); }
+        .grid-container.layout-1x1 { grid-template-columns: 1fr; }
+        .tab-bar {
+            display: none; flex-shrink: 0; overflow-x: auto; background: var(--bg-panel);
+            border-bottom: 1px solid var(--border); padding: 0 8px; gap: 0;
+        }
+        .tab-bar.visible { display: flex; }
+        .tab-item {
+            padding: 8px 16px; cursor: pointer; font-size: 0.8rem; border-bottom: 2px solid transparent;
+            white-space: nowrap; color: var(--text); transition: border-color var(--transition);
+        }
+        .tab-item:hover { color: var(--text-bright); }
+        .tab-item.active { border-bottom-color: var(--accent); color: var(--text-bright); }
+
+        /* ---- Terminal frame ---- */
+        .terminal-frame {
+            background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px;
+            display: flex; flex-direction: column; height: 400px; overflow: hidden;
+            transition: all 0.3s ease; animation: fadeIn 0.3s ease;
+        }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        .terminal-frame.fullscreen {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1000;
+            border-radius: 0; height: 100vh; border: none;
+        }
+        .terminal-frame.hidden-tab { display: none; }
+        .terminal-frame.bell-flash { animation: bellFlash 0.3s ease; }
+        @keyframes bellFlash { 0%,100% { border-color: var(--border); } 50% { border-color: var(--yellow); } }
+        .terminal-frame.drag-over { border-color: var(--accent); border-style: dashed; }
+        .frame-header {
+            padding: 6px 10px; background: var(--bg-header); border-bottom: 1px solid var(--border);
+            display: flex; align-items: center; gap: 8px; flex-shrink: 0; user-select: none;
+            cursor: grab;
+        }
+        .frame-header:active { cursor: grabbing; }
+        .frame-dot {
+            width: 10px; height: 10px; border-radius: 50%; background: var(--red); flex-shrink: 0;
+            transition: background var(--transition);
+        }
+        .frame-dot.connected { background: var(--green); }
+        .frame-title {
+            font-weight: 600; font-size: 0.85rem; color: var(--text-bright); flex: 1;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .frame-actions { display: flex; gap: 2px; align-items: center; }
+        .terminal-container { flex: 1; overflow: hidden; background: #000; padding: 0; }
+        .terminal-container .xterm { margin: 2px; }
+        .search-bar {
+            display: none; padding: 4px 8px; background: var(--bg-header); border-bottom: 1px solid var(--border);
+            gap: 6px; align-items: center;
+        }
+        .search-bar.visible { display: flex; }
+        .search-bar input {
+            flex: 1; background: var(--bg-input); border: 1px solid var(--border); color: var(--text-bright);
+            padding: 4px 8px; border-radius: 3px; font-size: 0.8rem; outline: none;
+        }
+        .search-bar input:focus { border-color: var(--accent); }
+
+        /* ---- Status bar ---- */
+        .status-bar {
+            grid-column: 1 / -1; display: flex; align-items: center; gap: 10px;
+            padding: 4px 12px; background: var(--bg-panel); border-top: 1px solid var(--border);
+            font-size: 0.75rem; color: var(--text); flex-shrink: 0;
+        }
+        .status-bar .server-dot {
+            width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+        }
+        .status-bar .server-dot.offline { background: var(--red); }
+        .broadcast-indicator {
+            display: none; padding: 2px 8px; background: var(--yellow); color: #000;
+            border-radius: 10px; font-size: 0.7rem; font-weight: 600;
+        }
+        .broadcast-indicator.active { display: inline-block; }
+
+        /* ---- Toast ---- */
+        .toast-container {
+            position: fixed; bottom: 40px; right: 16px; z-index: 9999;
+            display: flex; flex-direction: column-reverse; gap: 6px;
+        }
+        .toast {
+            background: var(--toast-bg); color: var(--text-bright); padding: 10px 16px;
+            border-radius: 6px; font-size: 0.85rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            animation: toastIn 0.25s ease; max-width: 360px;
+            border-left: 3px solid var(--accent);
+        }
+        .toast.error { border-left-color: var(--red); }
+        .toast.success { border-left-color: var(--green); }
+        @keyframes toastIn { from { opacity:0; transform: translateY(10px); } to { opacity:1; transform: translateY(0); } }
+        .toast.out { animation: toastOut 0.2s ease forwards; }
+        @keyframes toastOut { to { opacity:0; transform: translateY(10px); } }
+
+        /* ---- Reconnect overlay ---- */
+        .reconnect-overlay {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: var(--overlay-bg); display: flex; align-items: center; justify-content: center;
+            font-size: 0.85rem; color: var(--text); z-index: 5;
+        }
+
+        /* ---- Context menu ---- */
+        .ctx-menu {
+            position: fixed; z-index: 10000; background: var(--bg-panel); border: 1px solid var(--border);
+            border-radius: 6px; padding: 4px 0; min-width: 180px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+        }
+        .ctx-menu-item {
+            padding: 6px 14px; font-size: 0.8rem; cursor: pointer; color: var(--text);
+            display: flex; justify-content: space-between; gap: 16px;
+            transition: background var(--transition);
+        }
+        .ctx-menu-item:hover { background: var(--bg-input); color: var(--text-bright); }
+        .ctx-menu-item .shortcut { opacity: 0.4; font-size: 0.7rem; }
+        .ctx-menu-sep { height: 1px; background: var(--border); margin: 4px 0; }
+
+        /* ---- Command palette ---- */
+        .cmd-palette-overlay {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.5); z-index: 20000; display: none;
+            align-items: flex-start; justify-content: center; padding-top: 15vh;
+        }
+        .cmd-palette-overlay.visible { display: flex; }
+        .cmd-palette {
+            background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;
+            width: 520px; max-height: 400px; display: flex; flex-direction: column;
+            box-shadow: 0 16px 48px rgba(0,0,0,0.5); overflow: hidden;
+        }
+        .cmd-palette input {
+            background: transparent; border: none; border-bottom: 1px solid var(--border);
+            color: var(--text-bright); padding: 14px 16px; font-size: 1rem; outline: none;
+            width: 100%;
+        }
+        .cmd-palette-results {
+            overflow-y: auto; max-height: 320px;
+        }
+        .cmd-palette-item {
+            padding: 10px 16px; cursor: pointer; font-size: 0.85rem; color: var(--text);
+            display: flex; justify-content: space-between; align-items: center;
+            transition: background 0.1s;
+        }
+        .cmd-palette-item:hover, .cmd-palette-item.selected { background: var(--bg-input); color: var(--text-bright); }
+        .cmd-palette-item .cmd-shortcut { opacity: 0.4; font-size: 0.75rem; }
+        .cmd-palette-item .cmd-cat { opacity: 0.3; font-size: 0.7rem; margin-left: 8px; }
+    </style>
+</head>
+<body>
+    <!-- Sidebar -->
+    <div class="sidebar">
+        <div class="sidebar-section">
+            <h3>Add Agent</h3>
+            <form id="add-agent-form">
+                <div class="form-group">
+                    <label for="agent-name">Name</label>
+                    <input type="text" id="agent-name" required placeholder="e.g., Build Server">
+                </div>
+                <div class="form-group">
+                    <label for="agent-dir">Directory</label>
+                    <input type="text" id="agent-dir" required placeholder="/path/to/project">
+                </div>
+                <div class="form-group">
+                    <label for="agent-cmd">Command</label>
+                    <input type="text" id="agent-cmd" required placeholder="e.g., npm run dev">
+                </div>
+                <div class="form-group">
+                    <label for="agent-tags">Tags <span style="opacity:0.5">(comma-separated)</span></label>
+                    <input type="text" id="agent-tags" placeholder="web, build, dev">
+                </div>
+                <div style="display:flex; gap:8px; margin-bottom:12px;">
+                    <label style="font-size:0.8rem; display:flex; align-items:center; gap:4px; cursor:pointer;">
+                        <input type="checkbox" id="agent-autostart"> Auto-start
+                    </label>
+                    <label style="font-size:0.8rem; display:flex; align-items:center; gap:4px; cursor:pointer;">
+                        <input type="checkbox" id="agent-pinned"> Pinned
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label for="agent-launchd-type">Automation</label>
+                    <select id="agent-launchd-type" onchange="(function(el){
+                        document.getElementById('launchd-interval-group').style.display = el.value === 'timer' ? '' : 'none';
+                        document.getElementById('launchd-watchpath-group').style.display = el.value === 'hook' ? '' : 'none';
+                    })(this)">
+                        <option value="none">None</option>
+                        <option value="timer">Timer</option>
+                        <option value="hook">Folder Hook</option>
+                        <option value="keepalive">Keep Alive</option>
+                    </select>
+                </div>
+                <div class="form-group" id="launchd-interval-group" style="display:none;">
+                    <label for="agent-launchd-interval">Interval (seconds)</label>
+                    <input type="number" id="agent-launchd-interval" value="3600" min="1">
+                </div>
+                <div class="form-group" id="launchd-watchpath-group" style="display:none;">
+                    <label for="agent-launchd-watchpath">Watch Path</label>
+                    <input type="text" id="agent-launchd-watchpath" placeholder="/path/to/watch">
+                </div>
+                <button type="submit" class="btn btn-accent" style="width:100%">Add Agent</button>
+            </form>
+            <!-- Quick presets -->
+            <div style="margin-top:10px;">
+                <div style="font-size:0.7rem; opacity:0.5; margin-bottom:6px;">QUICK PRESETS</div>
+                <div style="display:flex; flex-wrap:wrap; gap:4px;" id="quick-presets">
+                    <button class="btn btn-sm" data-preset-cmd="bash" data-preset-name="Bash">bash</button>
+                    <button class="btn btn-sm" data-preset-cmd="python3" data-preset-name="Python">python3</button>
+                    <button class="btn btn-sm" data-preset-cmd="node" data-preset-name="Node">node</button>
+                    <button class="btn btn-sm" data-preset-cmd="zsh" data-preset-name="Zsh">zsh</button>
+                    <button class="btn btn-sm" data-preset-cmd="htop" data-preset-name="htop">htop</button>
+                </div>
+            </div>
+        </div>
+        <!-- Tag filter -->
+        <div class="sidebar-section" style="padding:8px 16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <h3 style="margin-bottom:0;">Filter</h3>
+                <button class="btn-icon btn-sm" id="multi-select-toggle" title="Toggle multi-select">☐</button>
+            </div>
+            <div class="tag-filter" id="tag-filter"></div>
+        </div>
+        <!-- Bulk actions -->
+        <div class="bulk-bar" id="bulk-bar">
+            <span id="bulk-count">0 selected</span>
+            <span style="flex:1"></span>
+            <button class="btn btn-sm" id="bulk-restart-btn">Restart</button>
+            <button class="btn btn-sm" id="bulk-delete-btn" style="color:var(--red)">Delete</button>
+        </div>
+        <div class="sidebar-section" style="flex:1">
+            <h3>Agents</h3>
+            <ul class="agent-list" id="agent-list"></ul>
+        </div>
+        <div class="sidebar-section" style="border-bottom:none; padding:8px 16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:0.7rem; opacity:0.5;">Terminal Control Center</span>
+                <div style="display:flex; gap:4px;">
+                    <button class="btn-icon" id="import-btn" title="Import agents">⬆</button>
+                    <button class="btn-icon" id="export-btn" title="Export agents">⬇</button>
+                    <button class="btn-icon" id="theme-toggle" title="Toggle theme">◑</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main area -->
+    <div class="main-area">
+        <div class="toolbar">
+            <button class="btn-icon" id="sidebar-toggle" title="Toggle sidebar (Ctrl+B)">☰</button>
+            <span style="font-size:0.85rem; font-weight:600; color:var(--text-bright);">Terminals</span>
+            <span class="spacer"></span>
+            <!-- Layout selector -->
+            <select class="btn btn-sm layout-select" id="layout-select" title="Grid layout">
+                <option value="auto">Auto</option>
+                <option value="1x1">1×1</option>
+                <option value="2x1">2×1</option>
+                <option value="3x1">3×1</option>
+                <option value="2x2">2×2</option>
+            </select>
+            <div class="view-toggle">
+                <button class="btn btn-sm active" data-view="grid" title="Grid view">⊞</button>
+                <button class="btn btn-sm" data-view="tabs" title="Tab view">☰</button>
+            </div>
+            <div style="border-left:1px solid var(--border); height:18px; margin:0 4px;"></div>
+            <button class="btn btn-sm" id="broadcast-toggle" title="Broadcast mode (type in one, send to all)">📡 Broadcast</button>
+            <button class="btn-icon" id="cmd-palette-btn" title="Command Palette (Ctrl+K)">⌘</button>
+        </div>
+        <div class="tab-bar" id="tab-bar"></div>
+        <div class="grid-container" id="grid-container"></div>
+    </div>
+
+    <!-- Status bar -->
+    <div class="status-bar">
+        <div class="server-dot" id="server-dot"></div>
+        <span id="server-status-text">Connected</span>
+        <span class="broadcast-indicator" id="broadcast-indicator">BROADCAST</span>
+        <span class="spacer" style="flex:1"></span>
+        <span id="agent-count">0 agents</span>
+        <span style="margin-left:12px; opacity:0.5;">Ctrl+K: commands · Ctrl+N: add · Ctrl+B: sidebar · Ctrl+F: search</span>
+    </div>
+
+    <!-- Toast container -->
+    <div class="toast-container" id="toast-container"></div>
+
+    <!-- Command Palette -->
+    <div class="cmd-palette-overlay" id="cmd-palette-overlay">
+        <div class="cmd-palette">
+            <input type="text" id="cmd-palette-input" placeholder="Type a command…" autocomplete="off" spellcheck="false">
+            <div class="cmd-palette-results" id="cmd-palette-results"></div>
+        </div>
+    </div>
+
+    <!-- Hidden file input for import -->
+    <input type="file" id="import-file-input" accept=".json" style="display:none">
+
+    <script>
+    (() => {
+        // ---- State ----
+        const agents = new Map(); // id -> { agent, term, fitAddon, searchAddon, ws, frame, status, reconnectTimer, reconnectDelay, fontSize }
+        let currentView = 'grid';
+        let activeTabId = null;
+        let serverOnline = true;
+        let fullscreenId = null;
+        let broadcastMode = false;
+        let multiSelectMode = false;
+        const selectedAgents = new Set();
+        let activeTagFilter = null;
+        let currentLayout = localStorage.getItem('tcc-layout') || 'auto';
+        let dragSrcId = null;
+
+        // ---- Write queue ----
+        function createWriteQueue(term) {
+            let pending = Promise.resolve();
+            return (data) => {
+                pending = pending.then(() => new Promise(resolve => {
+                    term.write(data, resolve);
+                }));
+            };
+        }
+
+        // ---- Toast system ----
+        function toast(msg, type = 'info') {
+            const c = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            el.className = `toast ${type}`;
+            el.textContent = msg;
+            c.appendChild(el);
+            setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 200); }, 3000);
+        }
+
+        // ---- Server health check ----
+        let healthInterval;
+        async function checkServer() {
+            try {
+                const r = await fetch('/api/agents', { signal: AbortSignal.timeout(3000) });
+                if (!r.ok) throw new Error();
+                if (!serverOnline) { serverOnline = true; updateServerStatus(); toast('Server reconnected', 'success'); }
+            } catch {
+                if (serverOnline) { serverOnline = false; updateServerStatus(); toast('Server unreachable', 'error'); }
+            }
+        }
+        function updateServerStatus() {
+            const dot = document.getElementById('server-dot');
+            const txt = document.getElementById('server-status-text');
+            dot.classList.toggle('offline', !serverOnline);
+            txt.textContent = serverOnline ? 'Connected' : 'Disconnected';
+        }
+
+        // ---- Theme ----
+        function initTheme() {
+            const saved = localStorage.getItem('tcc-theme') || 'dark';
+            if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
+            document.getElementById('theme-toggle').addEventListener('click', () => {
+                const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+                if (isLight) { document.documentElement.removeAttribute('data-theme'); localStorage.setItem('tcc-theme', 'dark'); }
+                else { document.documentElement.setAttribute('data-theme', 'light'); localStorage.setItem('tcc-theme', 'light'); }
+            });
+        }
+
+        // ---- Sidebar toggle ----
+        function initSidebar() {
+            document.getElementById('sidebar-toggle').addEventListener('click', () => {
+                document.body.classList.toggle('sidebar-collapsed');
+            });
+        }
+
+        // ---- Utility: format uptime ----
+        function fmtUptime(secs) {
+            if (!secs || secs < 1) return '';
+            if (secs < 60) return Math.floor(secs) + 's';
+            if (secs < 3600) return Math.floor(secs / 60) + 'm';
+            if (secs < 86400) return Math.floor(secs / 3600) + 'h ' + Math.floor((secs % 3600) / 60) + 'm';
+            return Math.floor(secs / 86400) + 'd';
+        }
+
+        // ---- View toggle ----
+        function initViewToggle() {
+            document.querySelectorAll('.view-toggle button').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const view = btn.dataset.view;
+                    if (view === currentView) return;
+                    currentView = view;
+                    document.querySelectorAll('.view-toggle button').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    applyView();
+                });
+            });
+        }
+        function applyView() {
+            const grid = document.getElementById('grid-container');
+            const tabBar = document.getElementById('tab-bar');
+            if (currentView === 'tabs') {
+                grid.classList.add('tab-view');
+                tabBar.classList.add('visible');
+                if (!activeTabId && agents.size > 0) activeTabId = agents.keys().next().value;
+                agents.forEach((s, id) => {
+                    s.frame.classList.toggle('hidden-tab', id !== activeTabId);
+                });
+                rebuildTabBar();
+            } else {
+                grid.classList.remove('tab-view');
+                tabBar.classList.remove('visible');
+                agents.forEach(s => s.frame.classList.remove('hidden-tab'));
+            }
+            applyLayout();
+            requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+        }
+        function rebuildTabBar() {
+            const bar = document.getElementById('tab-bar');
+            bar.innerHTML = '';
+            agents.forEach((s, id) => {
+                const tab = document.createElement('div');
+                tab.className = 'tab-item' + (id === activeTabId ? ' active' : '');
+                tab.textContent = s.agent.name;
+                tab.addEventListener('click', () => {
+                    activeTabId = id;
+                    applyView();
+                });
+                bar.appendChild(tab);
+            });
+        }
+
+        // ---- Layout ----
+        function initLayout() {
+            const sel = document.getElementById('layout-select');
+            sel.value = currentLayout;
+            sel.addEventListener('change', () => {
+                currentLayout = sel.value;
+                localStorage.setItem('tcc-layout', currentLayout);
+                applyLayout();
+                requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+            });
+        }
+        function applyLayout() {
+            const grid = document.getElementById('grid-container');
+            grid.classList.remove('layout-1x1', 'layout-2x1', 'layout-3x1', 'layout-2x2');
+            if (currentView === 'tabs') return;
+            if (currentLayout !== 'auto') {
+                grid.classList.add('layout-' + currentLayout);
+            }
+        }
+
+        // ---- Tag filter ----
+        function rebuildTagFilter() {
+            const allTags = new Set();
+            agents.forEach(s => {
+                (s.agent.tags || []).forEach(t => allTags.add(t));
+            });
+            const container = document.getElementById('tag-filter');
+            container.innerHTML = '';
+            if (allTags.size === 0) return;
+            const allChip = document.createElement('span');
+            allChip.className = 'tag-chip' + (!activeTagFilter ? ' active' : '');
+            allChip.textContent = 'All';
+            allChip.addEventListener('click', () => { activeTagFilter = null; rebuildTagFilter(); applyTagFilter(); });
+            container.appendChild(allChip);
+            allTags.forEach(tag => {
+                const chip = document.createElement('span');
+                chip.className = 'tag-chip' + (activeTagFilter === tag ? ' active' : '');
+                chip.textContent = tag;
+                chip.addEventListener('click', () => {
+                    activeTagFilter = activeTagFilter === tag ? null : tag;
+                    rebuildTagFilter();
+                    applyTagFilter();
+                });
+                container.appendChild(chip);
+            });
+        }
+        function applyTagFilter() {
+            agents.forEach((s, id) => {
+                if (currentView === 'tabs') return;
+                if (!activeTagFilter) {
+                    s.frame.style.display = '';
+                } else {
+                    const tags = s.agent.tags || [];
+                    s.frame.style.display = tags.includes(activeTagFilter) ? '' : 'none';
+                }
+            });
+            updateAgentList();
+        }
+
+        // ---- Agent list sidebar ----
+        function updateAgentList() {
+            const ul = document.getElementById('agent-list');
+            ul.innerHTML = '';
+            agents.forEach((s, id) => {
+                // Filter by tag
+                if (activeTagFilter && !(s.agent.tags || []).includes(activeTagFilter)) return;
+                const li = document.createElement('li');
+                li.className = 'agent-list-item' + (selectedAgents.has(id) ? ' selected' : '');
+                let inner = '';
+                if (multiSelectMode) {
+                    inner += `<span class="select-check ${selectedAgents.has(id) ? 'checked' : ''}">${selectedAgents.has(id) ? '✓' : ''}</span>`;
+                }
+                inner += `<span class="dot ${s.status === 'connected' ? 'running' : ''}"></span>`;
+                inner += `<span class="aname">${esc(s.agent.name)}</span>`;
+                if (s.agent.pinned) inner += `<span class="pin-icon">📌</span>`;
+                const lt = s.agent.launchd_type || 'none';
+                if (lt === 'timer') inner += `<span class="pin-icon" title="Timer automation">⏱</span>`;
+                else if (lt === 'hook') inner += `<span class="pin-icon" title="Folder hook">📂</span>`;
+                else if (lt === 'keepalive') inner += `<span class="pin-icon" title="Keep alive">🔄</span>`;
+                if (s.agent.uptime > 0) inner += `<span class="uptime-text">${fmtUptime(s.agent.uptime)}</span>`;
+                li.innerHTML = inner;
+                li.addEventListener('click', () => {
+                    if (multiSelectMode) {
+                        if (selectedAgents.has(id)) selectedAgents.delete(id);
+                        else selectedAgents.add(id);
+                        updateAgentList();
+                        updateBulkBar();
+                        return;
+                    }
+                    if (currentView === 'tabs') { activeTabId = id; applyView(); }
+                    s.frame.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    s.term.focus();
+                });
+                ul.appendChild(li);
+            });
+            document.getElementById('agent-count').textContent = `${agents.size} agent${agents.size !== 1 ? 's' : ''}`;
+        }
+
+        function esc(str) {
+            const d = document.createElement('div'); d.textContent = str; return d.innerHTML;
+        }
+
+        // ---- Multi-select & bulk operations ----
+        function initMultiSelect() {
+            document.getElementById('multi-select-toggle').addEventListener('click', () => {
+                multiSelectMode = !multiSelectMode;
+                if (!multiSelectMode) selectedAgents.clear();
+                document.getElementById('multi-select-toggle').textContent = multiSelectMode ? '☑' : '☐';
+                updateAgentList();
+                updateBulkBar();
+            });
+            document.getElementById('bulk-restart-btn').addEventListener('click', async () => {
+                for (const id of selectedAgents) await restartAgent(id);
+                selectedAgents.clear();
+                updateAgentList();
+                updateBulkBar();
+            });
+            document.getElementById('bulk-delete-btn').addEventListener('click', async () => {
+                if (!confirm(`Delete ${selectedAgents.size} agents?`)) return;
+                for (const id of [...selectedAgents]) await doDeleteAgent(id);
+                selectedAgents.clear();
+                updateAgentList();
+                updateBulkBar();
+            });
+        }
+        function updateBulkBar() {
+            const bar = document.getElementById('bulk-bar');
+            bar.classList.toggle('visible', multiSelectMode && selectedAgents.size > 0);
+            document.getElementById('bulk-count').textContent = `${selectedAgents.size} selected`;
+        }
+
+        // ---- Broadcast mode ----
+        function initBroadcast() {
+            document.getElementById('broadcast-toggle').addEventListener('click', () => {
+                broadcastMode = !broadcastMode;
+                document.getElementById('broadcast-toggle').classList.toggle('btn-accent', broadcastMode);
+                document.getElementById('broadcast-indicator').classList.toggle('active', broadcastMode);
+                toast(broadcastMode ? 'Broadcast mode ON — input goes to all terminals' : 'Broadcast mode OFF', 'info');
+            });
+        }
+
+        // ---- Import / Export ----
+        function initImportExport() {
+            document.getElementById('export-btn').addEventListener('click', () => {
+                window.open('/api/export', '_blank');
+            });
+            document.getElementById('import-btn').addEventListener('click', () => {
+                document.getElementById('import-file-input').click();
+            });
+            document.getElementById('import-file-input').addEventListener('change', async (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const data = JSON.parse(text);
+                    const res = await fetch('/api/import', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(data),
+                    });
+                    if (!res.ok) throw new Error();
+                    const result = await res.json();
+                    toast(`Imported ${result.count} agents`, 'success');
+                    // Reload
+                    await reloadAgents();
+                } catch {
+                    toast('Failed to import agents', 'error');
+                }
+                e.target.value = '';
+            });
+        }
+
+        async function reloadAgents() {
+            try {
+                const res = await fetch('/api/agents');
+                if (!res.ok) return;
+                const list = await res.json();
+                const existingIds = new Set(agents.keys());
+                list.forEach(agent => {
+                    if (!existingIds.has(agent.id)) {
+                        createFrame(agent);
+                    }
+                });
+            } catch {}
+        }
+
+        // ---- Quick presets ----
+        function initPresets() {
+            document.getElementById('quick-presets').addEventListener('click', async (e) => {
+                const btn = e.target.closest('[data-preset-cmd]');
+                if (!btn) return;
+                const dir = document.getElementById('agent-dir').value.trim() || '/tmp';
+                const cmd = btn.dataset.presetCmd;
+                const name = btn.dataset.presetName + ' ' + new Date().toLocaleTimeString().slice(0, 5);
+                try {
+                    const res = await fetch('/api/agents', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name, directory: dir, command: cmd }),
+                    });
+                    if (!res.ok) {
+                        const err = await res.json().catch(() => ({}));
+                        toast(err.detail?.[0]?.msg || err.detail || 'Failed', 'error');
+                        return;
+                    }
+                    const agent = await res.json();
+                    createFrame(agent);
+                    toast(`Added "${name}"`, 'success');
+                } catch {
+                    toast('Failed — server unreachable', 'error');
+                }
+            });
+        }
+
+        // ---- Create terminal frame ----
+        function createFrame(agent) {
+            const container = document.getElementById('grid-container');
+            const frame = document.createElement('div');
+            frame.className = 'terminal-frame';
+            frame.id = `frame-${agent.id}`;
+            frame.draggable = false; // We handle drag via header
+            frame.innerHTML = `
+                <div class="frame-header" draggable="true" data-agent-id="${agent.id}">
+                    <div class="frame-dot" id="dot-${agent.id}"></div>
+                    <div class="frame-title" title="${esc(agent.name)}">${esc(agent.name)}${agent.pinned ? ' 📌' : ''}</div>
+                    <div class="frame-actions">
+                        <button class="btn-icon" data-action="font-down" title="Decrease font">A-</button>
+                        <button class="btn-icon" data-action="font-up" title="Increase font">A+</button>
+                        <button class="btn-icon" data-action="download" title="Download output">⬇</button>
+                        <button class="btn-icon" data-action="search" title="Search (Ctrl+F)">⌕</button>
+                        <button class="btn-icon" data-action="pin" title="Pin/Unpin">📌</button>
+                        <button class="btn-icon" data-action="restart" title="Restart">↻</button>
+                        <button class="btn-icon" data-action="fullscreen" title="Fullscreen">⤢</button>
+                        <button class="btn-icon" data-action="delete" title="Delete" style="color:var(--red)">✕</button>
+                    </div>
+                </div>
+                <div class="search-bar" id="searchbar-${agent.id}">
+                    <input type="text" placeholder="Search…" id="searchinput-${agent.id}">
+                    <button class="btn btn-sm" data-search="prev">↑</button>
+                    <button class="btn btn-sm" data-search="next">↓</button>
+                    <button class="btn-icon" data-search="close">✕</button>
+                </div>
+                <div class="terminal-container" id="term-${agent.id}"></div>
+            `;
+            container.appendChild(frame);
+
+            const fontSize = parseInt(localStorage.getItem(`tcc-fontsize-${agent.id}`)) || 13;
+            const term = new Terminal({
+                scrollback: 10000,
+                fontSize: fontSize,
+                fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+                cursorStyle: 'bar',
+                cursorBlink: true,
+
+                allowProposedApi: true,
+            });
+            const fitAddon = new FitAddon.FitAddon();
+            const searchAddon = new SearchAddon.SearchAddon();
+            term.loadAddon(fitAddon);
+            term.loadAddon(searchAddon);
+            try {
+                if (typeof Unicode11Addon !== 'undefined') {
+                    const unicode11 = new Unicode11Addon.Unicode11Addon();
+                    term.loadAddon(unicode11);
+                    term.unicode.activeVersion = '11';
+                }
+            } catch (e) {}
+            term.open(document.getElementById(`term-${agent.id}`));
+            try {
+                if (typeof WebglAddon !== 'undefined') {
+                    const webgl = new WebglAddon.WebglAddon();
+                    term.loadAddon(webgl);
+                    webgl.onContextLoss(() => { webgl.dispose(); });
+                }
+            } catch (e) {}
+            fitAddon.fit();
+
+            // Bell handler — visual flash
+            term.onBell(() => {
+                frame.classList.add('bell-flash');
+                setTimeout(() => frame.classList.remove('bell-flash'), 300);
+            });
+
+            const writeQueue = createWriteQueue(term);
+            const state = {
+                agent, term, fitAddon, searchAddon, writeQueue, ws: null, frame,
+                status: 'disconnected', reconnectTimer: null, reconnectDelay: 500,
+                fontSize: fontSize,
+            };
+            agents.set(agent.id, state);
+
+            // Resize handler
+            let resizeTimeout;
+            const doResize = () => {
+                try { fitAddon.fit(); } catch {}
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    state.ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                }
+            };
+            const resizeObserver = new ResizeObserver(() => { clearTimeout(resizeTimeout); resizeTimeout = setTimeout(doResize, 100); });
+            resizeObserver.observe(frame);
+
+            // Input -> WS (with broadcast support)
+            term.onData(data => {
+                if (broadcastMode) {
+                    // Send to all connected agents
+                    agents.forEach(s => {
+                        if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                            s.ws.send(data);
+                        }
+                    });
+                } else {
+                    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                        state.ws.send(data);
+                    }
+                }
+            });
+
+            connectWS(agent.id);
+
+            // Header button actions
+            frame.querySelector('[data-action="delete"]').addEventListener('click', () => deleteAgent(agent.id));
+            frame.querySelector('[data-action="restart"]').addEventListener('click', () => restartAgent(agent.id));
+            frame.querySelector('[data-action="fullscreen"]').addEventListener('click', () => toggleFullscreen(agent.id));
+            frame.querySelector('[data-action="search"]').addEventListener('click', () => toggleSearch(agent.id));
+            frame.querySelector('[data-action="font-up"]').addEventListener('click', () => changeFontSize(agent.id, 1));
+            frame.querySelector('[data-action="font-down"]').addEventListener('click', () => changeFontSize(agent.id, -1));
+            frame.querySelector('[data-action="download"]').addEventListener('click', () => downloadOutput(agent.id));
+            frame.querySelector('[data-action="pin"]').addEventListener('click', () => togglePin(agent.id));
+
+            // Search bar
+            const searchInput = document.getElementById(`searchinput-${agent.id}`);
+            searchInput.addEventListener('input', () => searchAddon.findNext(searchInput.value));
+            searchInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.shiftKey ? searchAddon.findPrevious(searchInput.value) : searchAddon.findNext(searchInput.value); }
+                if (e.key === 'Escape') toggleSearch(agent.id, false);
+            });
+            frame.querySelector('[data-search="next"]').addEventListener('click', () => searchAddon.findNext(searchInput.value));
+            frame.querySelector('[data-search="prev"]').addEventListener('click', () => searchAddon.findPrevious(searchInput.value));
+            frame.querySelector('[data-search="close"]').addEventListener('click', () => toggleSearch(agent.id, false));
+
+            // Context menu
+            frame.querySelector('.terminal-container').addEventListener('contextmenu', e => {
+                e.preventDefault();
+                showContextMenu(e.clientX, e.clientY, agent.id);
+            });
+
+            // Drag-and-drop reordering
+            const header = frame.querySelector('.frame-header');
+            header.addEventListener('dragstart', (e) => {
+                dragSrcId = agent.id;
+                e.dataTransfer.effectAllowed = 'move';
+                frame.style.opacity = '0.5';
+            });
+            header.addEventListener('dragend', () => {
+                frame.style.opacity = '1';
+                dragSrcId = null;
+                document.querySelectorAll('.terminal-frame.drag-over').forEach(f => f.classList.remove('drag-over'));
+            });
+            frame.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragSrcId && dragSrcId !== agent.id) frame.classList.add('drag-over');
+            });
+            frame.addEventListener('dragleave', () => frame.classList.remove('drag-over'));
+            frame.addEventListener('drop', (e) => {
+                e.preventDefault();
+                frame.classList.remove('drag-over');
+                if (!dragSrcId || dragSrcId === agent.id) return;
+                const srcFrame = document.getElementById(`frame-${dragSrcId}`);
+                if (!srcFrame) return;
+                const grid = document.getElementById('grid-container');
+                const rect = frame.getBoundingClientRect();
+                const after = e.clientY > rect.top + rect.height / 2;
+                if (after) {
+                    grid.insertBefore(srcFrame, frame.nextSibling);
+                } else {
+                    grid.insertBefore(srcFrame, frame);
+                }
+                // Persist order
+                saveLayoutOrder();
+            });
+
+            updateAgentList();
+            rebuildTagFilter();
+            if (currentView === 'tabs') { activeTabId = agent.id; applyView(); }
+            return state;
+        }
+
+        function saveLayoutOrder() {
+            const grid = document.getElementById('grid-container');
+            const order = [...grid.children].map(f => f.id.replace('frame-', '')).filter(id => agents.has(id));
+            localStorage.setItem('tcc-order', JSON.stringify(order));
+        }
+
+        function restoreLayoutOrder() {
+            const saved = localStorage.getItem('tcc-order');
+            if (!saved) return;
+            try {
+                const order = JSON.parse(saved);
+                const grid = document.getElementById('grid-container');
+                order.forEach(id => {
+                    const frame = document.getElementById(`frame-${id}`);
+                    if (frame) grid.appendChild(frame);
+                });
+            } catch {}
+        }
+
+        // ---- Font size ----
+        function changeFontSize(id, delta) {
+            const state = agents.get(id);
+            if (!state) return;
+            state.fontSize = Math.max(8, Math.min(28, state.fontSize + delta));
+            state.term.options.fontSize = state.fontSize;
+            localStorage.setItem(`tcc-fontsize-${id}`, state.fontSize);
+            try { state.fitAddon.fit(); } catch {}
+        }
+
+        // ---- Download output ----
+        function downloadOutput(id) {
+            window.open(`/api/agents/${id}/scrollback`, '_blank');
+        }
+
+        // ---- Pin toggle ----
+        async function togglePin(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            const newPinned = !state.agent.pinned;
+            try {
+                await fetch(`/api/agents/${id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pinned: newPinned }),
+                });
+                state.agent.pinned = newPinned;
+                const title = state.frame.querySelector('.frame-title');
+                title.innerHTML = esc(state.agent.name) + (newPinned ? ' 📌' : '');
+                updateAgentList();
+                toast(newPinned ? 'Pinned' : 'Unpinned', 'info');
+            } catch {
+                toast('Failed to update pin', 'error');
+            }
+        }
+
+        // ---- WebSocket with auto-reconnect ----
+        function connectWS(agentId) {
+            const state = agents.get(agentId);
+            if (!state) return;
+
+            const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const ws = new WebSocket(`${protocol}//${location.host}/ws/${agentId}`);
+            ws.binaryType = 'arraybuffer';
+            state.ws = ws;
+
+            ws.onmessage = (event) => {
+                if (typeof event.data === 'string') {
+                    try {
+                        const data = JSON.parse(event.data);
+                        if (data.type === 'status') {
+                            if (data.status === 'connected' && data.reconnect) {
+                                state.term.reset();
+                            }
+                            setStatus(agentId, data.status);
+                            if (data.status === 'error' && data.message) toast(`${state.agent.name}: ${data.message}`, 'error');
+                            return;
+                        }
+                    } catch {}
+                    state.writeQueue(event.data);
+                } else if (event.data instanceof ArrayBuffer) {
+                    state.writeQueue(new Uint8Array(event.data));
+                }
+            };
+
+            ws.onopen = () => {
+                state.reconnectDelay = 500;
+                const ov = state.frame.querySelector('.reconnect-overlay');
+                if (ov) ov.remove();
+                try { state.fitAddon.fit(); } catch {}
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: 'resize', cols: state.term.cols, rows: state.term.rows }));
+                }
+            };
+
+            ws.onclose = () => {
+                setStatus(agentId, 'disconnected');
+                state.writeQueue('\r\n\x1b[90m[Disconnected]\x1b[0m\r\n');
+                scheduleReconnect(agentId);
+            };
+
+            ws.onerror = () => {};
+        }
+
+        function scheduleReconnect(agentId) {
+            const state = agents.get(agentId);
+            if (!state) return;
+            clearTimeout(state.reconnectTimer);
+            if (!state.frame.querySelector('.reconnect-overlay')) {
+                const ov = document.createElement('div');
+                ov.className = 'reconnect-overlay';
+                ov.textContent = 'Reconnecting…';
+                state.frame.querySelector('.terminal-container').style.position = 'relative';
+                state.frame.querySelector('.terminal-container').appendChild(ov);
+            }
+            state.reconnectTimer = setTimeout(() => {
+                state.reconnectDelay = Math.min(state.reconnectDelay * 1.5, 10000);
+                connectWS(agentId);
+            }, state.reconnectDelay);
+        }
+
+        function setStatus(agentId, status) {
+            const state = agents.get(agentId);
+            if (!state) return;
+            state.status = status;
+            const dot = document.getElementById(`dot-${agentId}`);
+            if (dot) dot.classList.toggle('connected', status === 'connected');
+            updateAgentList();
+        }
+
+        // ---- Actions ----
+        async function doDeleteAgent(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            clearTimeout(state.reconnectTimer);
+            try { if (state.ws) state.ws.close(); } catch {}
+            try {
+                const r = await fetch(`/api/agents/${id}`, { method: 'DELETE' });
+                if (!r.ok) throw new Error();
+            } catch { toast('Failed to delete agent', 'error'); return; }
+            state.term.dispose();
+            state.frame.remove();
+            agents.delete(id);
+            updateAgentList();
+            rebuildTagFilter();
+            if (currentView === 'tabs') { activeTabId = agents.keys().next().value || null; applyView(); }
+        }
+
+        async function deleteAgent(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            if (!confirm(`Delete agent "${state.agent.name}"?`)) return;
+            const name = state.agent.name;
+            state.frame.style.transition = 'opacity 0.2s, transform 0.2s';
+            state.frame.style.opacity = '0';
+            state.frame.style.transform = 'scale(0.95)';
+            setTimeout(async () => {
+                await doDeleteAgent(id);
+                toast(`Deleted "${name}"`, 'success');
+            }, 200);
+        }
+
+        async function restartAgent(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            clearTimeout(state.reconnectTimer);
+            try { if (state.ws) state.ws.close(); } catch {}
+            try {
+                await fetch(`/api/agents/${id}/restart`, { method: 'POST' });
+            } catch {}
+            state.term.clear();
+            state.term.write('\x1b[90m[Restarting…]\x1b[0m\r\n');
+            setTimeout(() => connectWS(id), 500);
+            toast(`Restarting "${state.agent.name}"`, 'info');
+        }
+
+        function toggleFullscreen(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            const isFS = state.frame.classList.contains('fullscreen');
+            if (isFS) {
+                state.frame.classList.remove('fullscreen');
+                fullscreenId = null;
+            } else {
+                state.frame.classList.add('fullscreen');
+                fullscreenId = id;
+            }
+            setTimeout(() => { try { state.fitAddon.fit(); } catch {} }, 50);
+        }
+
+        function toggleSearch(id, forceState) {
+            const bar = document.getElementById(`searchbar-${id}`);
+            const show = forceState !== undefined ? forceState : !bar.classList.contains('visible');
+            bar.classList.toggle('visible', show);
+            if (show) {
+                document.getElementById(`searchinput-${id}`).focus();
+            } else {
+                const state = agents.get(id);
+                if (state) state.term.focus();
+            }
+        }
+
+        // ---- Context menu ----
+        let ctxMenu = null;
+        function showContextMenu(x, y, agentId) {
+            hideContextMenu();
+            const menu = document.createElement('div');
+            menu.className = 'ctx-menu';
+            const items = [
+                { label: 'Copy', shortcut: '⌘C', action: () => { const state = agents.get(agentId); if (state) { const sel = state.term.getSelection(); if (sel) navigator.clipboard.writeText(sel); } } },
+                { label: 'Paste', shortcut: '⌘V', action: async () => { const state = agents.get(agentId); if (state && state.ws && state.ws.readyState === WebSocket.OPEN) { const text = await navigator.clipboard.readText(); state.ws.send(text); } } },
+                { sep: true },
+                { label: 'Clear', action: () => { const state = agents.get(agentId); if (state) state.term.clear(); } },
+                { label: 'Search', shortcut: '⌃F', action: () => toggleSearch(agentId, true) },
+                { label: 'Fullscreen', action: () => toggleFullscreen(agentId) },
+                { label: 'Download Output', action: () => downloadOutput(agentId) },
+                { sep: true },
+                { label: 'Pin/Unpin', action: () => togglePin(agentId) },
+                { label: 'Restart', action: () => restartAgent(agentId) },
+                { label: 'Delete', action: () => deleteAgent(agentId) },
+            ];
+            items.forEach(it => {
+                if (it.sep) { const s = document.createElement('div'); s.className = 'ctx-menu-sep'; menu.appendChild(s); return; }
+                const el = document.createElement('div');
+                el.className = 'ctx-menu-item';
+                el.innerHTML = `<span>${esc(it.label)}</span>${it.shortcut ? `<span class="shortcut">${it.shortcut}</span>` : ''}`;
+                el.addEventListener('click', () => { hideContextMenu(); it.action(); });
+                menu.appendChild(el);
+            });
+            menu.style.left = Math.min(x, window.innerWidth - 200) + 'px';
+            menu.style.top = Math.min(y, window.innerHeight - 300) + 'px';
+            document.body.appendChild(menu);
+            ctxMenu = menu;
+        }
+        function hideContextMenu() {
+            if (ctxMenu) { ctxMenu.remove(); ctxMenu = null; }
+        }
+        document.addEventListener('click', hideContextMenu);
+        document.addEventListener('contextmenu', (e) => { if (!e.target.closest('.terminal-container')) hideContextMenu(); });
+
+        // ---- Command palette ----
+        function initCommandPalette() {
+            const overlay = document.getElementById('cmd-palette-overlay');
+            const input = document.getElementById('cmd-palette-input');
+            const results = document.getElementById('cmd-palette-results');
+            let selectedIdx = 0;
+            let filteredCmds = [];
+
+            function getCommands() {
+                const cmds = [
+                    { label: 'Toggle Sidebar', shortcut: 'Ctrl+B', cat: 'View', action: () => document.body.classList.toggle('sidebar-collapsed') },
+                    { label: 'Toggle Theme', cat: 'View', action: () => document.getElementById('theme-toggle').click() },
+                    { label: 'Add Agent', shortcut: 'Ctrl+N', cat: 'Agent', action: () => { document.body.classList.remove('sidebar-collapsed'); document.getElementById('agent-name').focus(); } },
+                    { label: 'Toggle Broadcast Mode', cat: 'Terminal', action: () => document.getElementById('broadcast-toggle').click() },
+                    { label: 'Grid View', cat: 'View', action: () => { currentView = 'grid'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'grid')); applyView(); } },
+                    { label: 'Tab View', cat: 'View', action: () => { currentView = 'tabs'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'tabs')); applyView(); } },
+                    { label: 'Layout: Auto', cat: 'Layout', action: () => { document.getElementById('layout-select').value = 'auto'; currentLayout = 'auto'; applyLayout(); } },
+                    { label: 'Layout: 2×1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x1'; currentLayout = '2x1'; applyLayout(); } },
+                    { label: 'Layout: 3×1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '3x1'; currentLayout = '3x1'; applyLayout(); } },
+                    { label: 'Layout: 2×2', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x2'; currentLayout = '2x2'; applyLayout(); } },
+                    { label: 'Restart All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/restart', { method: 'POST' }); agents.forEach((s, id) => restartAgent(id)); } },
+                    { label: 'Stop All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/stop', { method: 'POST' }); toast('Stopped all agents', 'success'); } },
+                    { label: 'Start All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/start', { method: 'POST' }); toast('Starting all agents', 'success'); setTimeout(reloadAgents, 1000); } },
+                    { label: 'Export Agents', cat: 'Data', action: () => window.open('/api/export', '_blank') },
+                    { label: 'Import Agents', cat: 'Data', action: () => document.getElementById('import-file-input').click() },
+                    { label: 'Toggle Multi-Select', cat: 'Agent', action: () => document.getElementById('multi-select-toggle').click() },
+                ];
+                // Add per-agent commands
+                agents.forEach((s, id) => {
+                    cmds.push({ label: `Focus: ${s.agent.name}`, cat: 'Focus', action: () => { if (currentView === 'tabs') { activeTabId = id; applyView(); } s.frame.scrollIntoView({ behavior: 'smooth' }); s.term.focus(); } });
+                    cmds.push({ label: `Restart: ${s.agent.name}`, cat: 'Agent', action: () => restartAgent(id) });
+                    cmds.push({ label: `Fullscreen: ${s.agent.name}`, cat: 'View', action: () => toggleFullscreen(id) });
+                });
+                return cmds;
+            }
+
+            function render() {
+                results.innerHTML = '';
+                filteredCmds.forEach((cmd, i) => {
+                    const el = document.createElement('div');
+                    el.className = 'cmd-palette-item' + (i === selectedIdx ? ' selected' : '');
+                    el.innerHTML = `<span>${esc(cmd.label)}<span class="cmd-cat">${cmd.cat}</span></span>${cmd.shortcut ? `<span class="cmd-shortcut">${cmd.shortcut}</span>` : ''}`;
+                    el.addEventListener('click', () => { close(); cmd.action(); });
+                    el.addEventListener('mouseenter', () => { selectedIdx = i; render(); });
+                    results.appendChild(el);
+                });
+            }
+
+            function filter() {
+                const q = input.value.toLowerCase();
+                const all = getCommands();
+                filteredCmds = q ? all.filter(c => c.label.toLowerCase().includes(q) || c.cat.toLowerCase().includes(q)) : all;
+                selectedIdx = 0;
+                render();
+            }
+
+            function open() {
+                overlay.classList.add('visible');
+                input.value = '';
+                filter();
+                input.focus();
+            }
+            function close() {
+                overlay.classList.remove('visible');
+            }
+
+            input.addEventListener('input', filter);
+            input.addEventListener('keydown', e => {
+                if (e.key === 'Escape') { close(); return; }
+                if (e.key === 'ArrowDown') { e.preventDefault(); selectedIdx = Math.min(selectedIdx + 1, filteredCmds.length - 1); render(); }
+                if (e.key === 'ArrowUp') { e.preventDefault(); selectedIdx = Math.max(selectedIdx - 1, 0); render(); }
+                if (e.key === 'Enter' && filteredCmds[selectedIdx]) { close(); filteredCmds[selectedIdx].action(); }
+            });
+
+            overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+            document.getElementById('cmd-palette-btn').addEventListener('click', open);
+
+            // Expose for keyboard shortcut
+            window._cmdPaletteOpen = open;
+            window._cmdPaletteClose = close;
+        }
+
+        // ---- Keyboard shortcuts ----
+        document.addEventListener('keydown', e => {
+            // Ctrl+K = command palette
+            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+                e.preventDefault();
+                const overlay = document.getElementById('cmd-palette-overlay');
+                if (overlay.classList.contains('visible')) window._cmdPaletteClose();
+                else window._cmdPaletteOpen();
+                return;
+            }
+            // Ctrl+N = focus add form
+            if (e.ctrlKey && e.key === 'n') { e.preventDefault(); document.body.classList.remove('sidebar-collapsed'); document.getElementById('agent-name').focus(); }
+            // Ctrl+B = toggle sidebar
+            if (e.ctrlKey && e.key === 'b') { e.preventDefault(); document.body.classList.toggle('sidebar-collapsed'); }
+            // Escape = exit fullscreen, close palette, or search
+            if (e.key === 'Escape') {
+                const palette = document.getElementById('cmd-palette-overlay');
+                if (palette.classList.contains('visible')) { window._cmdPaletteClose(); return; }
+                if (fullscreenId) { toggleFullscreen(fullscreenId); return; }
+                document.querySelectorAll('.search-bar.visible').forEach(bar => {
+                    const id = bar.id.replace('searchbar-', '');
+                    toggleSearch(id, false);
+                });
+            }
+            // Ctrl+F = search in focused terminal
+            if (e.ctrlKey && e.key === 'f') {
+                const focused = document.activeElement?.closest('.terminal-frame');
+                if (focused) {
+                    e.preventDefault();
+                    const id = focused.id.replace('frame-', '');
+                    toggleSearch(id, true);
+                } else if (fullscreenId) {
+                    e.preventDefault();
+                    toggleSearch(fullscreenId, true);
+                }
+            }
+            // Ctrl+1-9 = focus terminal N
+            if (e.ctrlKey && e.key >= '1' && e.key <= '9') {
+                e.preventDefault();
+                const idx = parseInt(e.key) - 1;
+                const ids = [...agents.keys()];
+                if (idx < ids.length) {
+                    const id = ids[idx];
+                    if (currentView === 'tabs') { activeTabId = id; applyView(); }
+                    agents.get(id).term.focus();
+                }
+            }
+        });
+
+        // ---- Add agent form ----
+        document.getElementById('add-agent-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('agent-name').value.trim();
+            const directory = document.getElementById('agent-dir').value.trim();
+            const command = document.getElementById('agent-cmd').value.trim();
+            const tagsStr = document.getElementById('agent-tags').value.trim();
+            const tags = tagsStr ? tagsStr.split(',').map(t => t.trim()).filter(Boolean) : [];
+            const autoStart = document.getElementById('agent-autostart').checked;
+            const pinned = document.getElementById('agent-pinned').checked;
+            const launchd_type = document.getElementById('agent-launchd-type') ? document.getElementById('agent-launchd-type').value : "none";
+            const launchd_interval = parseInt(document.getElementById('agent-launchd-interval') ? document.getElementById('agent-launchd-interval').value : "3600") || 3600;
+            const launchd_watchpath = document.getElementById('agent-launchd-watchpath') ? document.getElementById('agent-launchd-watchpath').value.trim() : "";
+            try {
+                const res = await fetch('/api/agents', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, directory, command, tags, auto_start: autoStart, pinned, launchd_type, launchd_interval, launchd_watchpath }),
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    toast(err.detail?.[0]?.msg || err.detail || 'Failed to add agent', 'error');
+                    return;
+                }
+                const agent = await res.json();
+                createFrame(agent);
+                e.target.reset();
+                toast(`Added "${name}"`, 'success');
+            } catch {
+                toast('Failed to add agent — server unreachable', 'error');
+            }
+        });
+
+        // ---- Init ----
+        async function init() {
+            initTheme();
+            initSidebar();
+            initViewToggle();
+            initLayout();
+            initBroadcast();
+            initMultiSelect();
+            initImportExport();
+            initPresets();
+            initCommandPalette();
+            try {
+                const res = await fetch('/api/agents');
+                if (res.ok) {
+                    const list = await res.json();
+                    list.forEach(agent => createFrame(agent));
+                    restoreLayoutOrder();
+                }
+            } catch {
+                serverOnline = false;
+                updateServerStatus();
+            }
+            healthInterval = setInterval(checkServer, 5000);
+            applyLayout();
+        }
+
+        document.addEventListener('DOMContentLoaded', init);
+    })();
+    </script>
+</body>
+</html>
