@@ -19,3 +19,7 @@ templates.json
 *.backup
 *.zip
 test-screenshots/
+
+# Floyd AI configuration
+.pi/
+.pi-lens/
