@@ -6,6 +6,8 @@ __pycache__/
 # Runtime data
 agents.json
 templates.json
+state.json
+layouts.json
 
 # Dotfiles
 .env*
@@ -19,6 +21,7 @@ templates.json
 *.backup
 *.zip
 test-screenshots/
+tests/artifacts/
 
 # Floyd AI configuration
 .pi/

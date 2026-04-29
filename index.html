@@ -228,6 +228,8 @@
             border-radius: 10px; font-size: 0.7rem; font-weight: 600;
         }
         .broadcast-indicator.active { display: inline-block; }
+        .running-count { color: var(--green); font-size: 0.7rem; }
+        .running-count.none { color: var(--text); opacity: 0.5; }
 
         /* ---- Toast ---- */
         .toast-container {
@@ -272,12 +274,17 @@
             position: fixed; top: 0; left: 0; right: 0; bottom: 0;
             background: rgba(0,0,0,0.5); z-index: 20000; display: none;
             align-items: flex-start; justify-content: center; padding-top: 15vh;
+            pointer-events: none; /* let clicks through to page when closed */
         }
-        .cmd-palette-overlay.visible { display: flex; }
+        .cmd-palette-overlay.visible {
+            display: flex;
+            pointer-events: all; /* capture clicks when open */
+        }
         .cmd-palette {
             background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;
-            width: 520px; max-height: 400px; display: flex; flex-direction: column;
+            width: 520px; max-height: 460px; display: flex; flex-direction: column;
             box-shadow: 0 16px 48px rgba(0,0,0,0.5); overflow: hidden;
+            pointer-events: all; /* always capture clicks inside palette */
         }
         .cmd-palette input {
             background: transparent; border: none; border-bottom: 1px solid var(--border);
@@ -285,16 +292,43 @@
             width: 100%;
         }
         .cmd-palette-results {
-            overflow-y: auto; max-height: 320px;
+            overflow-y: auto; max-height: 360px;
+        }
+        .cmd-palette-section-label {
+            padding: 6px 16px 2px; font-size: 0.65rem; text-transform: uppercase;
+            letter-spacing: 0.08em; color: var(--accent); opacity: 0.7;
+            background: var(--bg-panel); position: sticky; top: 0; z-index: 1;
         }
         .cmd-palette-item {
-            padding: 10px 16px; cursor: pointer; font-size: 0.85rem; color: var(--text);
+            padding: 9px 16px; cursor: pointer; font-size: 0.85rem; color: var(--text);
             display: flex; justify-content: space-between; align-items: center;
-            transition: background 0.1s;
+            transition: background 0.1s; gap: 8px;
         }
-        .cmd-palette-item:hover, .cmd-palette-item.selected { background: var(--bg-input); color: var(--text-bright); }
-        .cmd-palette-item .cmd-shortcut { opacity: 0.4; font-size: 0.75rem; }
-        .cmd-palette-item .cmd-cat { opacity: 0.3; font-size: 0.7rem; margin-left: 8px; }
+        .cmd-palette-item:hover, .cmd-palette-item.selected {
+            background: var(--bg-input); color: var(--text-bright);
+        }
+        .cmd-palette-item .cmd-label-wrap {
+            flex: 1; display: flex; align-items: center; gap: 6px; overflow: hidden;
+        }
+        .cmd-palette-item .cmd-shortcut {
+            opacity: 0.5; font-size: 0.7rem; flex-shrink: 0;
+            background: var(--bg-input); padding: 1px 5px; border-radius: 3px;
+        }
+        .cmd-palette-item .cmd-cat {
+            opacity: 0.35; font-size: 0.68rem; flex-shrink: 0;
+        }
+        .cmd-palette-item mark {
+            background: transparent; color: var(--accent); font-weight: 700;
+        }
+        .cmd-palette-no-results {
+            padding: 20px 16px; text-align: center; font-size: 0.85rem;
+            color: var(--text); opacity: 0.5;
+        }
+        /* Scrollback buffer indicator */
+        .frame-buf-indicator { pointer-events: none; flex-shrink: 0; }
+        /* Search match count */
+        .search-match-count { font-size: 0.7rem; color: var(--accent); opacity: 0.7; white-space: nowrap; padding: 0 4px; }
+        .search-match-count.none { color: var(--text); opacity: 0.4; }
     </style>
 </head>
 <body>
@@ -318,6 +352,10 @@
                 <div class="form-group">
                     <label for="agent-tags">Tags <span style="opacity:0.5">(comma-separated)</span></label>
                     <input type="text" id="agent-tags" placeholder="web, build, dev">
+                </div>
+                <div class="form-group">
+                    <label for="agent-order">Start Order <span style="opacity:0.5">(lower = first)</span></label>
+                    <input type="number" id="agent-order" value="0" min="0" max="999" style="width:80px;">
                 </div>
                 <div style="display:flex; gap:8px; margin-bottom:12px;">
                     <label style="font-size:0.8rem; display:flex; align-items:center; gap:4px; cursor:pointer;">
@@ -347,6 +385,31 @@
                     <label for="agent-launchd-watchpath">Watch Path</label>
                     <input type="text" id="agent-launchd-watchpath" placeholder="/path/to/watch">
                 </div>
+                <!-- Cron schedule -->
+                <div class="form-group">
+                    <label for="agent-cron-type">Schedule</label>
+                    <select id="agent-cron-type" onchange="(function(el){
+                        document.getElementById('cron-preset-group').style.display = el.value === 'preset' ? '' : 'none';
+                        document.getElementById('cron-expr-group').style.display = el.value === 'custom' ? '' : 'none';
+                        document.getElementById('agent-cron-expr').value = '';
+                    })(this)">
+                        <option value="">None (manual start)</option>
+                        <option value="preset">Preset schedule</option>
+                        <option value="custom">Custom cron expression</option>
+                    </select>
+                </div>
+                <div class="form-group" id="cron-preset-group" style="display:none;">
+                    <label for="agent-cron-preset">Cron Preset</label>
+                    <select id="agent-cron-preset" onchange="(function(el){
+                        document.getElementById('agent-cron-expr').value = el.value;
+                    })(this)">
+                        <option value="">— select —</option>
+                    </select>
+                </div>
+                <div class="form-group" id="cron-expr-group" style="display:none;">
+                    <label for="agent-cron-expr">Cron Expression <span style="opacity:0.5;font-size:0.75em">(min hr day mo wday)</span></label>
+                    <input type="text" id="agent-cron-expr" placeholder="0 * * * *" style="font-family:monospace;font-size:0.8rem;">
+                </div>
                 <button type="submit" class="btn btn-accent" style="width:100%">Add Agent</button>
             </form>
             <!-- Quick presets -->
@@ -365,9 +428,23 @@
         <div class="sidebar-section" style="padding:8px 16px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                 <h3 style="margin-bottom:0;">Filter</h3>
-                <button class="btn-icon btn-sm" id="multi-select-toggle" title="Toggle multi-select">☐</button>
+                <div style="display:flex; gap:4px;">
+                    <button class="btn-icon btn-sm" id="manage-tags-btn" title="Manage tags" style="font-size:0.7rem;">🏷</button>
+                    <button class="btn-icon btn-sm" id="multi-select-toggle" title="Toggle multi-select">☐</button>
+                </div>
             </div>
             <div class="tag-filter" id="tag-filter"></div>
+        </div>
+
+        <!-- Tag management dialog -->
+        <div id="tag-manager" style="display:none; position:fixed; top:0;left:0;right:0;bottom:0; background:rgba(0,0,0,0.6); z-index:30000; align-items:center; justify-content:center;">
+            <div style="background:var(--bg-panel); border:1px solid var(--border); border-radius:8px; width:400px; max-height:80vh; display:flex; flex-direction:column; overflow:hidden;">
+                <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+                    <span style="font-weight:600;">Manage Tags</span>
+                    <button class="btn-icon" id="tag-manager-close">✕</button>
+                </div>
+                <div id="tag-manager-body" style="flex:1; overflow-y:auto; padding:12px 16px;"></div>
+            </div>
         </div>
         <!-- Bulk actions -->
         <div class="bulk-bar" id="bulk-bar">
@@ -406,12 +483,14 @@
                 <option value="3x1">3×1</option>
                 <option value="2x2">2×2</option>
             </select>
+            <button class="btn btn-sm" id="save-layout-btn" title="Save current layout">💾</button>
             <div class="view-toggle">
                 <button class="btn btn-sm active" data-view="grid" title="Grid view">⊞</button>
                 <button class="btn btn-sm" data-view="tabs" title="Tab view">☰</button>
             </div>
             <div style="border-left:1px solid var(--border); height:18px; margin:0 4px;"></div>
             <button class="btn btn-sm" id="broadcast-toggle" title="Broadcast mode (type in one, send to all)">📡 Broadcast</button>
+            <span id="broadcast-count" style="font-size:0.7rem;opacity:0.5;display:none;"></span>
             <button class="btn-icon" id="cmd-palette-btn" title="Command Palette (Ctrl+K)">⌘</button>
         </div>
         <div class="tab-bar" id="tab-bar"></div>
@@ -425,6 +504,7 @@
         <span class="broadcast-indicator" id="broadcast-indicator">BROADCAST</span>
         <span class="spacer" style="flex:1"></span>
         <span id="agent-count">0 agents</span>
+        <span id="running-count"></span>
         <span style="margin-left:12px; opacity:0.5;">Ctrl+K: commands · Ctrl+N: add · Ctrl+B: sidebar · Ctrl+F: search</span>
     </div>
 
@@ -446,6 +526,40 @@
     (() => {
         // ---- State ----
         const agents = new Map(); // id -> { agent, term, fitAddon, searchAddon, ws, frame, status, reconnectTimer, reconnectDelay, fontSize }
+
+        // Test/debug helper: read the rendered terminal text for an agent.
+        // Uses xterm.js Terminal.buffer (the authoritative source) — works across
+        // WebGL, Canvas, and DOM renderers. Used by Playwright E2E tests.
+        window.tccGetTerminalText = function (agentId) {
+            const state = agents.get(agentId);
+            if (!state || !state.term) return '';
+            const buf = state.term.buffer.active;
+            const lines = [];
+            for (let i = 0; i < buf.length; i++) {
+                const line = buf.getLine(i);
+                if (line) lines.push(line.translateToString(true));
+            }
+            return lines.join('\n');
+        };
+        // Test helper: enumerate live agent state for the page (id, name, status).
+        window.tccGetAgentInfo = function () {
+            const out = [];
+            agents.forEach((s, id) => {
+                out.push({ id, name: s.agent && s.agent.name, status: s.status });
+            });
+            return out;
+        };
+        // Test helper: per-agent WebSocket send-byte counter.
+        // Used to verify broadcast actually delivered bytes to all open WSs.
+        window.tccGetWSStats = function (agentId) {
+            const state = agents.get(agentId);
+            if (!state) return null;
+            return {
+                sentBytes: state.sentBytes || 0,
+                wsState: state.ws ? state.ws.readyState : -1,
+                status: state.status,
+            };
+        };
         let currentView = 'grid';
         let activeTabId = null;
         let serverOnline = true;
@@ -560,7 +674,7 @@
             agents.forEach((s, id) => {
                 const tab = document.createElement('div');
                 tab.className = 'tab-item' + (id === activeTabId ? ' active' : '');
-                tab.textContent = s.agent.name;
+                tab.textContent = s.agent.label || s.agent.name;
                 tab.addEventListener('click', () => {
                     activeTabId = id;
                     applyView();
@@ -570,15 +684,93 @@
         }
 
         // ---- Layout ----
+        let savedLayouts = {};
+
+        async function loadLayoutPresets() {
+            try {
+                const r = await fetch('/api/layouts');
+                if (!r.ok) return;
+                savedLayouts = await r.json();
+                rebuildLayoutSelect();
+            } catch {}
+        }
+        loadLayoutPresets();
+
+        function rebuildLayoutSelect() {
+            const sel = document.getElementById('layout-select');
+            // Remove dynamic options
+            sel.querySelectorAll('option[data-preset]').forEach(o => o.remove());
+            Object.keys(savedLayouts).sort().forEach(name => {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = `◉ ${name}`;
+                opt.dataset.preset = name;
+                sel.appendChild(opt);
+            });
+        }
+
+        async function saveCurrentLayout() {
+            const name = prompt('Save layout as:');
+            if (!name || !name.trim()) return;
+            const grid = document.getElementById('grid-container');
+            const agentOrder = [...grid.children]
+                .map(f => f.id.replace('frame-', ''))
+                .filter(id => agents.has(id));
+            const data = { name: name.trim(), layout: currentLayout, view: currentView, agent_order: agentOrder };
+            const r = await fetch('/api/layouts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data),
+            });
+            if (r.ok) {
+                savedLayouts[name.trim()] = data;
+                rebuildLayoutSelect();
+                document.getElementById('layout-select').value = name.trim();
+                currentLayout = name.trim();
+                toast(`Layout "${name}" saved`, 'success');
+            } else {
+                toast('Failed to save layout', 'error');
+            }
+        }
+
+        async function restoreLayout(name) {
+            const preset = savedLayouts[name];
+            if (!preset) return;
+            const { layout, view, agent_order } = preset;
+            currentLayout = layout || 'auto';
+            currentView = view || 'grid';
+            document.getElementById('layout-select').value = layout;
+            document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === currentView));
+            applyLayout();
+            if (agent_order && agent_order.length > 0) {
+                const grid = document.getElementById('grid-container');
+                agent_order.forEach(id => {
+                    const frame = document.getElementById(`frame-${id}`);
+                    if (frame) grid.appendChild(frame);
+                });
+                localStorage.setItem('tcc-order', JSON.stringify(agent_order));
+            }
+            applyView();
+            requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+            toast(`Layout "${name}" applied`, 'success');
+        }
+
         function initLayout() {
             const sel = document.getElementById('layout-select');
             sel.value = currentLayout;
             sel.addEventListener('change', () => {
-                currentLayout = sel.value;
-                localStorage.setItem('tcc-layout', currentLayout);
-                applyLayout();
-                requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+                const val = sel.value;
+                // Check if it's a saved preset name
+                if (savedLayouts[val]) {
+                    restoreLayout(val);
+                } else {
+                    currentLayout = val;
+                    localStorage.setItem('tcc-layout', currentLayout);
+                    applyLayout();
+                    requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+                }
             });
+            document.getElementById('save-layout-btn').addEventListener('click', saveCurrentLayout);
         }
         function applyLayout() {
             const grid = document.getElementById('grid-container');
@@ -637,12 +829,15 @@
                 if (activeTagFilter && !(s.agent.tags || []).includes(activeTagFilter)) return;
                 const li = document.createElement('li');
                 li.className = 'agent-list-item' + (selectedAgents.has(id) ? ' selected' : '');
+                li.dataset.agentId = id;
+                li.dataset.agentName = s.agent.name || '';
+                li.title = s.agent.name + (s.agent.label ? `  —  ${s.agent.label}` : '');
                 let inner = '';
                 if (multiSelectMode) {
                     inner += `<span class="select-check ${selectedAgents.has(id) ? 'checked' : ''}">${selectedAgents.has(id) ? '✓' : ''}</span>`;
                 }
                 inner += `<span class="dot ${s.status === 'connected' ? 'running' : ''}"></span>`;
-                inner += `<span class="aname">${esc(s.agent.name)}</span>`;
+                inner += `<span class="aname">${esc(s.agent.label || s.agent.name)}</span>`;
                 if (s.agent.pinned) inner += `<span class="pin-icon">📌</span>`;
                 const lt = s.agent.launchd_type || 'none';
                 if (lt === 'timer') inner += `<span class="pin-icon" title="Timer automation">⏱</span>`;
@@ -665,6 +860,19 @@
                 ul.appendChild(li);
             });
             document.getElementById('agent-count').textContent = `${agents.size} agent${agents.size !== 1 ? 's' : ''}`;
+            const running = [...agents.values()].filter(s => s.status === 'connected').length;
+            const stopped = agents.size - running;
+            const rc = document.getElementById('running-count');
+            if (agents.size === 0) {
+                rc.textContent = '';
+                rc.className = 'running-count';
+            } else if (running === 0) {
+                rc.textContent = `${stopped} stopped`;
+                rc.className = 'running-count none';
+            } else {
+                rc.textContent = `${running} running · ${stopped} stopped`;
+                rc.className = 'running-count';
+            }
         }
 
         function esc(str) {
@@ -681,10 +889,16 @@
                 updateBulkBar();
             });
             document.getElementById('bulk-restart-btn').addEventListener('click', async () => {
-                for (const id of selectedAgents) await restartAgent(id);
+                const count = selectedAgents.size;
+                if (count === 0) return;
+                toast(`Restarting ${count} agent${count > 1 ? 's' : ''}…`);
+                for (const id of selectedAgents) {
+                    await restartAgent(id);
+                }
                 selectedAgents.clear();
                 updateAgentList();
                 updateBulkBar();
+                toast(`${count} agent${count > 1 ? 's' : ''} restarted`, 'success');
             });
             document.getElementById('bulk-delete-btn').addEventListener('click', async () => {
                 if (!confirm(`Delete ${selectedAgents.size} agents?`)) return;
@@ -706,7 +920,16 @@
                 broadcastMode = !broadcastMode;
                 document.getElementById('broadcast-toggle').classList.toggle('btn-accent', broadcastMode);
                 document.getElementById('broadcast-indicator').classList.toggle('active', broadcastMode);
-                toast(broadcastMode ? 'Broadcast mode ON — input goes to all terminals' : 'Broadcast mode OFF', 'info');
+                const countEl = document.getElementById('broadcast-count');
+                if (broadcastMode) {
+                    const connected = [...agents.values()].filter(s => s.status === 'connected').length;
+                    countEl.textContent = `${connected} agent${connected !== 1 ? 's' : ''}`;
+                    countEl.style.display = '';
+                    toast(`Broadcast ON — input to ${connected} terminal${connected !== 1 ? 's' : ''}`, 'info');
+                } else {
+                    countEl.style.display = 'none';
+                    toast('Broadcast mode OFF', 'info');
+                }
             });
         }
 
@@ -756,6 +979,43 @@
         }
 
         // ---- Quick presets ----
+        // ---- Tag management ----
+        function initTagManager() {
+            const dlg = document.getElementById('tag-manager');
+            document.getElementById('manage-tags-btn').addEventListener('click', async () => {
+                await renderTagManager();
+                dlg.style.display = 'flex';
+            });
+            document.getElementById('tag-manager-close').addEventListener('click', () => dlg.style.display = 'none');
+            dlg.addEventListener('click', e => { if (e.target === dlg) dlg.style.display = 'none'; });
+        }
+
+        async function renderTagManager() {
+            const body = document.getElementById('tag-manager-body');
+            try {
+                const [tagsRes, agentsRes] = await Promise.all([fetch('/api/tags'), fetch('/api/agents')]);
+                const tags = await tagsRes.json();
+                const agents = await agentsRes.json();
+                const tagCounts = {};
+                agents.forEach(a => (a.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
+
+                if (tags.length === 0) {
+                    body.innerHTML = '<div style="text-align:center;opacity:0.5;padding:20px;">No tags yet. Add tags to agents.</div>';
+                    return;
+                }
+                body.innerHTML = tags.map(t => `
+                    <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
+                        <span style="flex:1;font-size:0.85rem;">${esc(t)}</span>
+                        <span style="font-size:0.7rem;opacity:0.5;margin-right:6px;">${tagCounts[t] || 0} agent${tagCounts[t] !== 1 ? 's' : ''}</span>
+                        <input type="text" id="tag-rename-${esc(t)}" placeholder="New name" style="flex:0 0 120px;background:var(--bg-input);border:1px solid var(--border);color:var(--text-bright);padding:3px 6px;border-radius:3px;font-size:0.8rem;">
+                        <button class="btn btn-sm" onclick="(async()=>{const n=document.getElementById('tag-rename-${esc(t)}').value.trim();if(!n)return;const r=await fetch('/api/tags/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({old_name:'${esc(t)}',new_name:n})});if(r.ok){await renderTagManager();rebuildTagFilter();}else{const e=await r.json();toast(e.detail||'Rename failed','error');}})()">Rename</button>
+                        <button class="btn btn-sm" onclick="(async()=>{const r=await fetch('/api/tags/${encodeURIComponent(t)}',{method:'DELETE'});if(r.ok){await renderTagManager();rebuildTagFilter();}else{toast('Delete failed','error');}})()" style="color:var(--red)">Delete</button>
+                    </div>`).join('');
+            } catch {
+                body.innerHTML = '<div style="text-align:center;opacity:0.5;padding:20px;">Failed to load tags</div>';
+            }
+        }
+
         function initPresets() {
             document.getElementById('quick-presets').addEventListener('click', async (e) => {
                 const btn = e.target.closest('[data-preset-cmd]');
@@ -793,8 +1053,10 @@
             frame.innerHTML = `
                 <div class="frame-header" draggable="true" data-agent-id="${agent.id}">
                     <div class="frame-dot" id="dot-${agent.id}"></div>
-                    <div class="frame-title" title="${esc(agent.name)}">${esc(agent.name)}${agent.pinned ? ' 📌' : ''}</div>
+                    <div class="frame-title" title="${esc(agent.label || agent.name)}">${esc(agent.label || agent.name)}${agent.pinned ? ' 📌' : ''}</div>
+                    <div class="frame-buf-indicator" id="buf-${agent.id}" style="font-size:0.6rem;opacity:0.3;margin-right:4px;"></div>
                     <div class="frame-actions">
+                        <button class="btn-icon" data-action="fit" title="Fit to panel">⊡</button>
                         <button class="btn-icon" data-action="font-down" title="Decrease font">A-</button>
                         <button class="btn-icon" data-action="font-up" title="Increase font">A+</button>
                         <button class="btn-icon" data-action="download" title="Download output">⬇</button>
@@ -806,7 +1068,8 @@
                     </div>
                 </div>
                 <div class="search-bar" id="searchbar-${agent.id}">
-                    <input type="text" placeholder="Search…" id="searchinput-${agent.id}">
+                    <input type="text" placeholder="Search…" id="searchinput-${agent.id}" style="flex:0;min-width:120px;max-width:200px;">
+                    <span class="search-match-count" id="matchcount-${agent.id}"></span>
                     <button class="btn btn-sm" data-search="prev">↑</button>
                     <button class="btn btn-sm" data-search="next">↓</button>
                     <button class="btn-icon" data-search="close">✕</button>
@@ -857,6 +1120,7 @@
                 agent, term, fitAddon, searchAddon, writeQueue, ws: null, frame,
                 status: 'disconnected', reconnectTimer: null, reconnectDelay: 500,
                 fontSize: fontSize,
+                bufPollTimer: null,
             };
             agents.set(agent.id, state);
 
@@ -898,12 +1162,35 @@
             frame.querySelector('[data-action="font-down"]').addEventListener('click', () => changeFontSize(agent.id, -1));
             frame.querySelector('[data-action="download"]').addEventListener('click', () => downloadOutput(agent.id));
             frame.querySelector('[data-action="pin"]').addEventListener('click', () => togglePin(agent.id));
+            frame.querySelector('[data-action="fit"]').addEventListener('click', () => {
+                try { fitAddon.fit(); } catch {}
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    state.ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                }
+            });
 
             // Search bar
             const searchInput = document.getElementById(`searchinput-${agent.id}`);
-            searchInput.addEventListener('input', () => searchAddon.findNext(searchInput.value));
+            const matchCount = document.getElementById(`matchcount-${agent.id}`);
+            searchInput.addEventListener('input', () => {
+                const q = searchInput.value;
+                if (!q) { matchCount.textContent = ''; return; }
+                searchAddon.findNext(q);
+                // Count matches by scanning
+                const content = term.buffer.active; // xterm.js buffer
+                let count = 0;
+                for (let r = 0; r < content.length; r++) {
+                    const line = content.getLine(r)?.translateToString() || '';
+                    const idx = line.indexOf(q);
+                    if (idx >= 0) count++;
+                }
+                matchCount.textContent = count > 0 ? `${count} match${count !== 1 ? 'es' : ''}` : 'no match';
+                matchCount.className = 'search-match-count' + (count === 0 ? ' none' : '');
+            });
             searchInput.addEventListener('keydown', e => {
-                if (e.key === 'Enter') { e.shiftKey ? searchAddon.findPrevious(searchInput.value) : searchAddon.findNext(searchInput.value); }
+                if (e.key === 'Enter') {
+                    e.shiftKey ? searchAddon.findPrevious(searchInput.value) : searchAddon.findNext(searchInput.value);
+                }
                 if (e.key === 'Escape') toggleSearch(agent.id, false);
             });
             frame.querySelector('[data-search="next"]').addEventListener('click', () => searchAddon.findNext(searchInput.value));
@@ -1022,6 +1309,19 @@
             const ws = new WebSocket(`${protocol}//${location.host}/ws/${agentId}`);
             ws.binaryType = 'arraybuffer';
             state.ws = ws;
+            // Wrap send() to count input bytes for instrumentation/tests.
+            // This is observable via window.tccGetWSStats(id) and proves the broadcast
+            // path actually delivered keystrokes to this agent's PTY.
+            state.sentBytes = state.sentBytes || 0;
+            const origSend = ws.send.bind(ws);
+            ws.send = (data) => {
+                try {
+                    if (typeof data === 'string') state.sentBytes += data.length;
+                    else if (data instanceof ArrayBuffer) state.sentBytes += data.byteLength;
+                    else if (ArrayBuffer.isView(data)) state.sentBytes += data.byteLength;
+                } catch {}
+                return origSend(data);
+            };
 
             ws.onmessage = (event) => {
                 if (typeof event.data === 'string') {
@@ -1050,9 +1350,25 @@
                 if (ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify({ type: 'resize', cols: state.term.cols, rows: state.term.rows }));
                 }
+                // Poll scrollback stats every 5s
+                clearInterval(state.bufPollTimer);
+                state.bufPollTimer = setInterval(async () => {
+                    try {
+                        const r = await fetch(`/api/agents/${agentId}/scrollback/stats`);
+                        if (!r.ok) return;
+                        const s = await r.json();
+                        const el = document.getElementById(`buf-${agentId}`);
+                        if (el) {
+                            const pct = s.buffer_pct;
+                            el.textContent = `${pct}% buf`;
+                            el.style.opacity = pct > 80 ? '0.8' : pct > 50 ? '0.5' : '0.25';
+                        }
+                    } catch {}
+                }, 5000);
             };
 
             ws.onclose = () => {
+                clearInterval(state.bufPollTimer);
                 setStatus(agentId, 'disconnected');
                 state.writeQueue('\r\n\x1b[90m[Disconnected]\x1b[0m\r\n');
                 scheduleReconnect(agentId);
@@ -1097,7 +1413,10 @@
                 const r = await fetch(`/api/agents/${id}`, { method: 'DELETE' });
                 if (!r.ok) throw new Error();
             } catch { toast('Failed to delete agent', 'error'); return; }
-            state.term.dispose();
+            // Dispose xterm safely — the WebGL addon can throw during teardown
+            // ("Cannot read properties of undefined (reading 'onRequestRedraw')")
+            // and that must not block frame removal or agent cleanup.
+            try { state.term.dispose(); } catch (e) { console.warn('term.dispose() failed:', e); }
             state.frame.remove();
             agents.delete(id);
             updateAgentList();
@@ -1204,51 +1523,149 @@
             const results = document.getElementById('cmd-palette-results');
             let selectedIdx = 0;
             let filteredCmds = [];
+            const RECENT_KEY = 'tcc-recent-cmds';
+            const MAX_RECENT = 5;
+
+            // Fuzzy match: returns {score, segments} where segments is matched char indices
+            function fuzzyMatch(query, text) {
+                if (!query) return { score: 1, segments: [] };
+                const q = query.toLowerCase();
+                const t = text.toLowerCase();
+                let score = 0;
+                let qIdx = 0;
+                const segs = []; // indices into original text
+                let lastTIdx = -1;
+                for (let i = 0; i < t.length && qIdx < q.length; i++) {
+                    if (t[i] === q[qIdx]) {
+                        segs.push(i);
+                        const gap = i - lastTIdx - 1;
+                        // Consecutive bonus
+                        if (lastTIdx >= 0 && i === lastTIdx + 1) score += 3;
+                        else score += 1;
+                        lastTIdx = i;
+                        qIdx++;
+                    }
+                }
+                if (qIdx < q.length) return null; // not all query chars matched
+                // Word-boundary bonus
+                const words = text.split(/\s+/);
+                let wordStart = 0;
+                for (const w of words) {
+                    if (segs.includes(wordStart) && w.length > 0) score += 5;
+                    wordStart += w.length + 1;
+                }
+                return { score, segments: segs };
+            }
+
+            function highlight(text, segs) {
+                if (!segs.length) return esc(text);
+                const set = new Set(segs);
+                let out = '';
+                for (let i = 0; i < text.length; i++) {
+                    if (set.has(i)) out += '<mark>' + esc(text[i]) + '</mark>';
+                    else out += esc(text[i]);
+                }
+                return out;
+            }
+
+            function getRecent() {
+                try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); }
+                catch { return []; }
+            }
+            function addRecent(label) {
+                const r = getRecent().filter(l => l !== label);
+                r.unshift(label);
+                if (r.length > MAX_RECENT) r.pop();
+                localStorage.setItem(RECENT_KEY, JSON.stringify(r));
+            }
 
             function getCommands() {
                 const cmds = [
-                    { label: 'Toggle Sidebar', shortcut: 'Ctrl+B', cat: 'View', action: () => document.body.classList.toggle('sidebar-collapsed') },
-                    { label: 'Toggle Theme', cat: 'View', action: () => document.getElementById('theme-toggle').click() },
-                    { label: 'Add Agent', shortcut: 'Ctrl+N', cat: 'Agent', action: () => { document.body.classList.remove('sidebar-collapsed'); document.getElementById('agent-name').focus(); } },
-                    { label: 'Toggle Broadcast Mode', cat: 'Terminal', action: () => document.getElementById('broadcast-toggle').click() },
-                    { label: 'Grid View', cat: 'View', action: () => { currentView = 'grid'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'grid')); applyView(); } },
-                    { label: 'Tab View', cat: 'View', action: () => { currentView = 'tabs'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'tabs')); applyView(); } },
-                    { label: 'Layout: Auto', cat: 'Layout', action: () => { document.getElementById('layout-select').value = 'auto'; currentLayout = 'auto'; applyLayout(); } },
-                    { label: 'Layout: 2×1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x1'; currentLayout = '2x1'; applyLayout(); } },
-                    { label: 'Layout: 3×1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '3x1'; currentLayout = '3x1'; applyLayout(); } },
-                    { label: 'Layout: 2×2', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x2'; currentLayout = '2x2'; applyLayout(); } },
-                    { label: 'Restart All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/restart', { method: 'POST' }); agents.forEach((s, id) => restartAgent(id)); } },
-                    { label: 'Stop All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/stop', { method: 'POST' }); toast('Stopped all agents', 'success'); } },
-                    { label: 'Start All Agents', cat: 'Bulk', action: async () => { await fetch('/api/bulk/start', { method: 'POST' }); toast('Starting all agents', 'success'); setTimeout(reloadAgents, 1000); } },
-                    { label: 'Export Agents', cat: 'Data', action: () => window.open('/api/export', '_blank') },
-                    { label: 'Import Agents', cat: 'Data', action: () => document.getElementById('import-file-input').click() },
-                    { label: 'Toggle Multi-Select', cat: 'Agent', action: () => document.getElementById('multi-select-toggle').click() },
+                    { label: 'Toggle Sidebar', shortcut: 'Ctrl+B', cat: 'View', action: () => document.body.classList.toggle('sidebar-collapsed'), confirm: false },
+                    { label: 'Toggle Theme', cat: 'View', action: () => document.getElementById('theme-toggle').click(), confirm: false },
+                    { label: 'Add Agent', shortcut: 'Ctrl+N', cat: 'Agent', action: () => { document.body.classList.remove('sidebar-collapsed'); document.getElementById('agent-name').focus(); }, confirm: false },
+                    { label: 'Toggle Broadcast Mode', cat: 'Terminal', action: () => document.getElementById('broadcast-toggle').click(), confirm: false },
+                    { label: 'Grid View', cat: 'View', action: () => { currentView = 'grid'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'grid')); applyView(); }, confirm: false },
+                    { label: 'Tab View', cat: 'View', action: () => { currentView = 'tabs'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'tabs')); applyView(); }, confirm: false },
+                    { label: 'Layout: Auto', cat: 'Layout', action: () => { document.getElementById('layout-select').value = 'auto'; currentLayout = 'auto'; localStorage.setItem('tcc-layout', 'auto'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Layout: 1x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '1x1'; currentLayout = '1x1'; localStorage.setItem('tcc-layout', '1x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Layout: 2x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x1'; currentLayout = '2x1'; localStorage.setItem('tcc-layout', '2x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Layout: 3x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '3x1'; currentLayout = '3x1'; localStorage.setItem('tcc-layout', '3x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Layout: 2x2', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x2'; currentLayout = '2x2'; localStorage.setItem('tcc-layout', '2x2'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Save Layout', cat: 'Layout', action: () => saveCurrentLayout(), confirm: false },
+                    { label: 'Restart All Agents', shortcut: '', cat: 'Bulk', action: async () => { toast('Restarting all agents…'); for (const [id] of agents) await restartAgent(id); toast('All agents restarted', 'success'); }, confirm: false },
+                    { label: 'Stop All Agents', shortcut: '', cat: 'Bulk', action: async () => { if (!confirm('Stop all running agents?')) return; toast('Stopping all agents…'); await fetch('/api/bulk/stop', { method: 'POST' }); await reloadAgents(); toast('All agents stopped', 'success'); }, confirm: true },
+                    { label: 'Start All Agents', shortcut: '', cat: 'Bulk', action: async () => { const ids = [...agents.keys()].filter(id => agents.get(id).status !== 'connected'); toast('Starting all agents…'); await fetch('/api/bulk/start', { method: 'POST' }); setTimeout(reloadAgents, 800); toast(`${ids.length} agents starting`, 'success'); }, confirm: false },
+                    { label: 'Export Agents', cat: 'Data', action: () => window.open('/api/export', '_blank'), confirm: false },
+                    { label: 'Import Agents', cat: 'Data', action: () => document.getElementById('import-file-input').click(), confirm: false },
+                    { label: 'Toggle Multi-Select', cat: 'Agent', action: () => document.getElementById('multi-select-toggle').click(), confirm: false },
+                    { label: 'Manage Tags', shortcut: '', cat: 'Agent', action: () => document.getElementById('manage-tags-btn').click(), confirm: false },
+                    { label: 'Fit All Terminals', shortcut: '', cat: 'Terminal', action: () => { agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }); toast('All terminals fitted', 'info'); }, confirm: false },
                 ];
-                // Add per-agent commands
+                // Per-agent commands
                 agents.forEach((s, id) => {
-                    cmds.push({ label: `Focus: ${s.agent.name}`, cat: 'Focus', action: () => { if (currentView === 'tabs') { activeTabId = id; applyView(); } s.frame.scrollIntoView({ behavior: 'smooth' }); s.term.focus(); } });
-                    cmds.push({ label: `Restart: ${s.agent.name}`, cat: 'Agent', action: () => restartAgent(id) });
-                    cmds.push({ label: `Fullscreen: ${s.agent.name}`, cat: 'View', action: () => toggleFullscreen(id) });
+                    cmds.push({ label: `Focus: ${s.agent.name}`, shortcut: '', cat: 'Focus', action: () => { if (currentView === 'tabs') { activeTabId = id; applyView(); } s.frame.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); s.term.focus(); }, confirm: false });
+                    cmds.push({ label: `Restart: ${s.agent.name}`, shortcut: '', cat: 'Agent', action: () => restartAgent(id), confirm: false });
+                    cmds.push({ label: `Fullscreen: ${s.agent.name}`, shortcut: '', cat: 'View', action: () => toggleFullscreen(id), confirm: false });
+                    cmds.push({ label: `Stop: ${s.agent.name}`, shortcut: '', cat: 'Agent', action: async () => { const r = await fetch(`/api/agents/${id}`, { method: 'DELETE' }); if (r.ok) { agents.get(id)?.term?.dispose(); agents.get(id)?.frame?.remove(); agents.delete(id); updateAgentList(); rebuildTagFilter(); toast(`Stopped "${s.agent.name}"`, 'success'); } }, confirm: false });
                 });
                 return cmds;
             }
 
             function render() {
                 results.innerHTML = '';
-                filteredCmds.forEach((cmd, i) => {
+                if (filteredCmds.length === 0) {
                     const el = document.createElement('div');
-                    el.className = 'cmd-palette-item' + (i === selectedIdx ? ' selected' : '');
-                    el.innerHTML = `<span>${esc(cmd.label)}<span class="cmd-cat">${cmd.cat}</span></span>${cmd.shortcut ? `<span class="cmd-shortcut">${cmd.shortcut}</span>` : ''}`;
-                    el.addEventListener('click', () => { close(); cmd.action(); });
-                    el.addEventListener('mouseenter', () => { selectedIdx = i; render(); });
+                    el.className = 'cmd-palette-no-results';
+                    el.textContent = input.value ? `No commands match "${input.value}"` : 'No commands available';
                     results.appendChild(el);
+                    return;
+                }
+                // Group by category
+                const groups = {};
+                filteredCmds.forEach((cmd, i) => {
+                    if (!groups[cmd.cat]) groups[cmd.cat] = [];
+                    groups[cmd.cat].push({ cmd, i });
+                });
+                Object.keys(groups).forEach(cat => {
+                    // Section label
+                    const lbl = document.createElement('div');
+                    lbl.className = 'cmd-palette-section-label';
+                    lbl.textContent = cat;
+                    results.appendChild(lbl);
+                    groups[cat].forEach(({ cmd, i }) => {
+                        const el = document.createElement('div');
+                        el.className = 'cmd-palette-item' + (i === selectedIdx ? ' selected' : '');
+                        const fm = fuzzyMatch(input.value, cmd.label);
+                        const labelHtml = highlight(cmd.label, fm ? fm.segments : []);
+                        el.innerHTML = `<div class="cmd-label-wrap"><span>${labelHtml}</span></div>${cmd.shortcut ? `<span class="cmd-shortcut">${esc(cmd.shortcut)}</span>` : ''}`;
+                        // mousedown fires before overlay click-to-close, guaranteeing action fires
+                        el.addEventListener('mousedown', (e) => { e.preventDefault(); close(); addRecent(cmd.label); cmd.action(); });
+                        el.addEventListener('mouseenter', () => { selectedIdx = i; render(); });
+                        results.appendChild(el);
+                    });
                 });
             }
 
             function filter() {
-                const q = input.value.toLowerCase();
+                const q = input.value.trim();
                 const all = getCommands();
-                filteredCmds = q ? all.filter(c => c.label.toLowerCase().includes(q) || c.cat.toLowerCase().includes(q)) : all;
+                if (!q) {
+                    // Show recent first, then the rest grouped
+                    const recent = getRecent();
+                    const recentCmds = recent.map(label => all.find(c => c.label === label)).filter(Boolean);
+                    const others = all.filter(c => !recent.includes(c.label));
+                    filteredCmds = [...recentCmds, ...others];
+                } else {
+                    // Fuzzy score all, keep top matches sorted by score desc
+                    const scored = all.map(c => {
+                        const lm = fuzzyMatch(q, c.label);
+                        const cm = fuzzyMatch(q, c.cat);
+                        const score = (lm ? lm.score : 0) + (cm ? cm.score * 0.5 : 0);
+                        return { cmd: c, score };
+                    }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
+                    filteredCmds = scored.map(x => x.cmd);
+                }
                 selectedIdx = 0;
                 render();
             }
@@ -1257,7 +1674,9 @@
                 overlay.classList.add('visible');
                 input.value = '';
                 filter();
-                input.focus();
+                // Position scroll at top
+                results.scrollTop = 0;
+                setTimeout(() => input.focus(), 10);
             }
             function close() {
                 overlay.classList.remove('visible');
@@ -1266,15 +1685,36 @@
             input.addEventListener('input', filter);
             input.addEventListener('keydown', e => {
                 if (e.key === 'Escape') { close(); return; }
-                if (e.key === 'ArrowDown') { e.preventDefault(); selectedIdx = Math.min(selectedIdx + 1, filteredCmds.length - 1); render(); }
-                if (e.key === 'ArrowUp') { e.preventDefault(); selectedIdx = Math.max(selectedIdx - 1, 0); render(); }
-                if (e.key === 'Enter' && filteredCmds[selectedIdx]) { close(); filteredCmds[selectedIdx].action(); }
+                if (e.key === 'ArrowDown') { e.preventDefault(); selectedIdx = Math.min(selectedIdx + 1, filteredCmds.length - 1); ensureSelectedVisible(); render(); }
+                if (e.key === 'ArrowUp') { e.preventDefault(); selectedIdx = Math.max(selectedIdx - 1, 0); ensureSelectedVisible(); render(); }
+                if (e.key === 'Enter' && filteredCmds[selectedIdx]) {
+                    e.preventDefault();
+                    const cmd = filteredCmds[selectedIdx];
+                    close();
+                    addRecent(cmd.label);
+                    cmd.action();
+                }
+                // Ctrl+1-9: execute command by index
+                if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '9') {
+                    e.preventDefault();
+                    const idx = parseInt(e.key) - 1;
+                    if (idx < filteredCmds.length) {
+                        close();
+                        addRecent(filteredCmds[idx].label);
+                        filteredCmds[idx].action();
+                    }
+                }
             });
 
+            // Only close when clicking the overlay backdrop (not the palette itself)
             overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
             document.getElementById('cmd-palette-btn').addEventListener('click', open);
 
-            // Expose for keyboard shortcut
+            function ensureSelectedVisible() {
+                const sel = results.querySelector('.selected');
+                if (sel) sel.scrollIntoView({ block: 'nearest' });
+            }
+
             window._cmdPaletteOpen = open;
             window._cmdPaletteClose = close;
         }
@@ -1329,6 +1769,22 @@
         });
 
         // ---- Add agent form ----
+        async function loadCronPresets() {
+            try {
+                const res = await fetch('/api/cron/helper');
+                if (!res.ok) return;
+                const presets = await res.json();
+                const sel = document.getElementById('agent-cron-preset');
+                presets.forEach(p => {
+                    const opt = document.createElement('option');
+                    opt.value = p.expression;
+                    opt.textContent = `${p.label}  (${p.expression})`;
+                    sel.appendChild(opt);
+                });
+            } catch {}
+        }
+        loadCronPresets();
+
         document.getElementById('add-agent-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             const name = document.getElementById('agent-name').value.trim();
@@ -1336,16 +1792,21 @@
             const command = document.getElementById('agent-cmd').value.trim();
             const tagsStr = document.getElementById('agent-tags').value.trim();
             const tags = tagsStr ? tagsStr.split(',').map(t => t.trim()).filter(Boolean) : [];
+            const order = parseInt(document.getElementById('agent-order')?.value || '0') || 0;
             const autoStart = document.getElementById('agent-autostart').checked;
             const pinned = document.getElementById('agent-pinned').checked;
             const launchd_type = document.getElementById('agent-launchd-type') ? document.getElementById('agent-launchd-type').value : "none";
             const launchd_interval = parseInt(document.getElementById('agent-launchd-interval') ? document.getElementById('agent-launchd-interval').value : "3600") || 3600;
             const launchd_watchpath = document.getElementById('agent-launchd-watchpath') ? document.getElementById('agent-launchd-watchpath').value.trim() : "";
+            const cronType = document.getElementById('agent-cron-type') ? document.getElementById('agent-cron-type').value : "";
+            const cronExpr = cronType === 'preset'
+                ? (document.getElementById('agent-cron-preset').value || "")
+                : (cronType === 'custom' ? (document.getElementById('agent-cron-expr').value.trim() || "") : "");
             try {
                 const res = await fetch('/api/agents', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, directory, command, tags, auto_start: autoStart, pinned, launchd_type, launchd_interval, launchd_watchpath }),
+                    body: JSON.stringify({ name, directory, command, tags, auto_start: autoStart, pinned, launchd_type, launchd_interval, launchd_watchpath, cron_expression: cronExpr || null, order }),
                 });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
@@ -1355,6 +1816,10 @@
                 const agent = await res.json();
                 createFrame(agent);
                 e.target.reset();
+                // Reset cron fields
+                document.getElementById('agent-cron-type').value = '';
+                document.getElementById('cron-preset-group').style.display = 'none';
+                document.getElementById('cron-expr-group').style.display = 'none';
                 toast(`Added "${name}"`, 'success');
             } catch {
                 toast('Failed to add agent — server unreachable', 'error');
@@ -1371,6 +1836,7 @@
             initMultiSelect();
             initImportExport();
             initPresets();
+            initTagManager();
             initCommandPalette();
             try {
                 const res = await fetch('/api/agents');
@@ -1385,6 +1851,21 @@
             }
             healthInterval = setInterval(checkServer, 5000);
             applyLayout();
+            // Global window resize — fit all visible terminals
+            let _globalResizeTimer;
+            window.addEventListener('resize', () => {
+                clearTimeout(_globalResizeTimer);
+                _globalResizeTimer = setTimeout(() => {
+                    requestAnimationFrame(() => {
+                        agents.forEach(s => {
+                            try { s.fitAddon.fit(); } catch {}
+                            if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                                s.ws.send(JSON.stringify({ type: 'resize', cols: s.term.cols, rows: s.term.rows }));
+                            }
+                        });
+                    });
+                }, 200);
+            });
         }
 
         document.addEventListener('DOMContentLoaded', init);
