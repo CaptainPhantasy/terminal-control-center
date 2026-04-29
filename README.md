@@ -30,27 +30,86 @@ backend and a zero-build vanilla JavaScript frontend using xterm.js.
 ## Prerequisites
 
 - Python 3.10+
-- pip
+- pip or uv
 
 ## Installation
 
 ```bash
 git clone <repo-url> terminal-control-center
 cd terminal-control-center
+
+# Option 1: Use a virtual environment (recommended on macOS 26+)
+make venv
+source .venv/bin/activate
+
+# Option 2: Install directly (may require --break-system-packages on externally-managed Python)
 pip install -r requirements.txt
+
+# Option 3: Use uv (fastest, no venv needed)
+uv pip install -r requirements.txt
 ```
 
 ## Usage
 
 ```bash
-# Start the server (default: http://localhost:3000)
+# Start the server (default: http://localhost:9527)
 python server.py
 
 # Or use the Makefile
 make run
+
+# Custom port via environment variable
+PORT=8080 python server.py
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:9527` in your browser.
+
+> **Port 3000 is forbidden** in this environment (see `.supercache/manifests/port-allocation-policy.yaml`).
+> TCC uses port 9527 by default. Override with the `PORT` environment variable.
+
+## Daily-Use Workflows
+
+TCC is built around three workflows that must always work for daily-driver reliability:
+
+1. **Open TCC → click into a terminal → send commands → see live output**
+   - Click the agent name in the left sidebar.
+   - The terminal frame appears in the grid; the dot turns green when the WebSocket attaches and the PTY is live.
+   - Type into the terminal as you would in any shell.
+2. **Add / Edit / Delete an agent**
+   - Fill in the "Add Agent" form in the sidebar (name, directory, command, optional tags).
+   - Edit-in-place via the agent's frame header; pin or move via drag-and-drop.
+   - Delete from the frame header — the confirm dialog removes both the panel and the persisted record.
+3. **Stop / Start / Restart agent processes**
+   - Each frame has a restart button; the dot turns red while the PTY recycles, green when the new process is connected.
+   - Bulk start/stop/restart from the bulk action bar (select agents → bulk operation).
+
+Every other feature builds on these three. They are covered by Playwright tests (`tests/test_workflows_ui.py`) that run on every change.
+
+## Testing
+
+```bash
+# All tests against a running server (the launchd-managed instance is fine)
+make test           # 19 fast tests (~12s) — API endpoints + 3 UI workflows
+make test-api       # HTTP-only smoke tests, ~0.4s
+make test-ui        # Playwright UI workflow tests, ~12s headless
+make test-proof     # 10/10 close→reopen→headed-floyd proof (bounces server)
+make secret-scan    # Scan tracked files for credential patterns
+```
+
+Watch tests run on a real Chromium window:
+
+```bash
+HEADED=1 .venv/bin/pytest tests/test_workflows_ui.py -v
+```
+
+The full test guide (including the proof contract and CI guidance) is in [`tests/README.md`](tests/README.md).
+
+## Documentation Index
+
+- [`OPERATIONS.md`](OPERATIONS.md) — install / run / launchd / backups / upgrades.
+- [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) — symptoms → causes → fixes.
+- [`CHANGELOG.md`](CHANGELOG.md) — every user-visible change with timestamps.
+- [`tests/README.md`](tests/README.md) — testing guide and proof contract.
 
 ## Keyboard Shortcuts
 

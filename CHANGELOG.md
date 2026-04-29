@@ -11,6 +11,16 @@ This file is **append-only** — never edit historical entries; add new entries 
 
 ## Unreleased — Final Push Closer Hardening Pass
 
+### [2026-04-28 21:44:00 EDT] Release-grade documentation
+- **What changed:**
+  - `README.md`: added "Daily-Use Workflows" (top-3) section, "Testing" section pointing at the full Makefile commands, and a "Documentation Index" linking to OPERATIONS.md / TROUBLESHOOTING.md / CHANGELOG.md / tests/README.md.
+  - `OPERATIONS.md` (new): system requirements, clean-machine install, foreground/launchd run patterns, persisted-state inventory, backup recipe, upgrades, logs, shutdown, security posture.
+  - `TROUBLESHOOTING.md` (new): symptom→diagnosis→fix table covering server startup, browser/WebSocket issues, PTY/process problems, test failures, persistence corruption, and network/port issues.
+- **Why:** A daily user must be able to install, run, debug, back up, and upgrade TCC from documentation alone — without me on call. The previous README was feature-list-heavy and operations-light.
+- **Files/areas touched:** `README.md` (added 38 lines around "Keyboard Shortcuts"), `OPERATIONS.md` (new, 156 lines), `TROUBLESHOOTING.md` (new, 222 lines).
+- **Tests run:** `make test` → 3/3 UI workflows PASS in 11.8s. No code changes required for docs.
+- **Result:** Operations and troubleshooting are now first-class deliverables, not tribal knowledge.
+
 ### [2026-04-28 21:37:30 EDT] Deterministic broadcast verification
 - **What changed:** Instrumented per-WebSocket sent-bytes counter (wrapped `ws.send` inside `connectWS`) plus `window.tccGetWSStats(id)`. Workflow 3 now asserts both terminals' WebSockets receive ≥5 bytes after typing 5 chars in broadcast mode — independent of how each floyd TUI renders the bytes.
 - **Why:** floyd-stability and floyd-creative are different binaries with different keymaps; floyd-creative consumed `z` silently in alt-screen mode and the visual-only assertion was a false negative. The broadcast was actually working — the visual proxy just couldn't see it. Byte counter proves PTY delivery directly.
