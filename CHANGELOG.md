@@ -11,6 +11,18 @@ This file is **append-only** — never edit historical entries; add new entries 
 
 ## Unreleased — Final Push Closer Hardening Pass
 
+### [2026-04-28 21:48:30 EDT] PO critique — input-validation hardening
+- **What changed:**
+  - `server.py`: added `validate_name` field validator on both `AgentCreate` and `AgentUpdate`. Rejects empty/whitespace-only names, names longer than 100 chars, names containing `/`, `\`, NUL, or any control character. Returns HTTP 422 with a clear message.
+  - `tests/test_api_smoke.py`: 3 new regression tests — `test_invalid_name_empty_rejected`, `test_invalid_name_too_long_rejected`, `test_invalid_name_with_slash_rejected`.
+  - `tests/po_critique.py` (new): demanding-PO stress driver — 60-burst health, 20-rapid list, scrollback fan-out, bulk no-op, 10× CRUD round-trip, 5 invalid-input edge cases. Used as a pre-flight check, not a unit test.
+- **Why:** PO stress run found three silent acceptance bugs: empty name, 200-char name, and `../etc/passwd` as a name all returned 200. Names appear in toasts and as suggested download filenames; sloppy names damage daily-user trust. PO critique was unable to find any further blocking issues after the fix.
+- **Files/areas touched:** `server.py` lines 50-66 and 137-152; `tests/test_api_smoke.py` (added 30 lines); `tests/po_critique.py` (new, 132 lines).
+- **Tests run:**
+  - `pytest tests/test_api_smoke.py tests/test_workflows_ui.py -v` → 22/22 PASS in 14.13s.
+  - `python3 tests/po_critique.py` → all 5 invalid inputs correctly rejected with 422; CRUD stress 0 failures; FINAL ISSUES: (none).
+- **Result:** Names now have a real contract; the daily user can't accidentally create agents that surprise them later.
+
 ### [2026-04-28 21:44:00 EDT] Release-grade documentation
 - **What changed:**
   - `README.md`: added "Daily-Use Workflows" (top-3) section, "Testing" section pointing at the full Makefile commands, and a "Documentation Index" linking to OPERATIONS.md / TROUBLESHOOTING.md / CHANGELOG.md / tests/README.md.

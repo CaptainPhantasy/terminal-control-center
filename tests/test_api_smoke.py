@@ -144,6 +144,39 @@ def test_create_invalid_command_rejected():
     assert r.status_code == 422
 
 
+def test_invalid_name_empty_rejected():
+    with _client() as c:
+        r = c.post(
+            "/api/agents",
+            json={"name": "   ", "directory": "/tmp", "command": "bash"},
+        )
+    assert r.status_code == 422
+    assert "must not be empty" in str(r.json()["detail"]).lower()
+
+
+def test_invalid_name_too_long_rejected():
+    with _client() as c:
+        r = c.post(
+            "/api/agents",
+            json={"name": "x" * 200, "directory": "/tmp", "command": "bash"},
+        )
+    assert r.status_code == 422
+    assert "100 characters" in str(r.json()["detail"]).lower()
+
+
+def test_invalid_name_with_slash_rejected():
+    """Names appear in toasts and as suggested download filenames — block path
+    separators so the UX stays predictable."""
+    with _client() as c:
+        r = c.post(
+            "/api/agents",
+            json={"name": "../etc/passwd", "directory": "/tmp", "command": "bash"},
+        )
+    assert r.status_code == 422
+    detail = str(r.json()["detail"]).lower()
+    assert "/" in detail or "name" in detail
+
+
 def test_invalid_cron_expression_rejected():
     with _client() as c:
         r = c.post(
