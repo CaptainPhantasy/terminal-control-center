@@ -353,12 +353,14 @@ def test_workflow_3_bounce_layout_broadcast(page: Page, artifacts_dir):
     # Wait briefly for both WSs to be fully ready
     time.sleep(1.0)
 
-    # Snapshot pre-broadcast bytes for both agents (authoritative WS-send counter).
+    # Snapshot pre-broadcast bytes + visible buffer for both agents.
     pre_p = page.evaluate("(id) => window.tccGetWSStats(id)", pid)
     pre_s = page.evaluate("(id) => window.tccGetWSStats(id)", sid)
     assert pre_p and pre_s and pre_p["wsState"] == 1 and pre_s["wsState"] == 1, (
         f"WSs must be open before broadcast test — primary={pre_p}, secondary={pre_s}"
     )
+    pre_p_buffer = _read_xterm_buffer(page, pid)
+    pre_s_buffer = _read_xterm_buffer(page, sid)
 
     # User types 5 chars in broadcast mode — every keystroke must reach BOTH WSs
     page.keyboard.type("zzzzz", delay=30)
@@ -380,9 +382,20 @@ def test_workflow_3_bounce_layout_broadcast(page: Page, artifacts_dir):
         f"broadcast did not reach both WSs — primary delta={delta_p}, secondary delta={delta_s}"
     )
 
-    # Bonus: primary's terminal must visually echo at least one char (proves UX feedback works)
-    assert _wait_for_buffer_contains(page, pid, "z", timeout=3), (
-        "primary terminal did not echo broadcast character — user would see no feedback"
+    # Bonus UX check: at least one terminal must visibly redraw in response to
+    # the broadcast keystrokes. We don't assert the literal 'z' appears — TUIs
+    # may consume keystrokes without echoing them. The byte counter above already
+    # proved data delivery; this just asserts the user sees *something* change.
+    deadline = time.time() + 3
+    primary_redrew = secondary_redrew = False
+    while time.time() < deadline:
+        primary_redrew = primary_redrew or (_read_xterm_buffer(page, pid) != pre_p_buffer)
+        secondary_redrew = secondary_redrew or (_read_xterm_buffer(page, sid) != pre_s_buffer)
+        if primary_redrew or secondary_redrew:
+            break
+        time.sleep(0.15)
+    assert primary_redrew or secondary_redrew, (
+        "neither terminal redrew after broadcast keystrokes — both look frozen to the user"
     )
 
     # Send Ctrl+C to both to clear stray input before disabling broadcast

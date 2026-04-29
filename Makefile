@@ -19,13 +19,19 @@ dev: ## Start with auto-reload (development)
 clean: ## Remove runtime artifacts
 	rm -rf __pycache__ static/*.tmp .venv
 
-test: test-api test-ui ## Run the full non-proof test suite (API + UI)
+test: test-api test-ui test-automation ## Run the full non-proof test suite (API + UI + automation)
 
 test-api: ## Fast HTTP smoke tests against a running server
 	.venv/bin/pytest tests/test_api_smoke.py -v
 
 test-ui: ## Headless Playwright tests for the top-3 human workflows
 	.venv/bin/pytest tests/test_workflows_ui.py -v
+
+test-automation: ## End-to-end CRON + launchd integration tests (skips slow cron fire)
+	SKIP_SLOW_CRON=1 .venv/bin/pytest tests/test_automation_e2e.py -v
+
+test-automation-slow: ## Full automation suite including 75s real-time cron fire
+	.venv/bin/pytest tests/test_automation_e2e.py -v
 
 test-proof: ## 10/10 close→reopen→headed-floyd proof (bounces server, headed mode)
 	RUN_PROOF=1 .venv/bin/pytest tests/test_proof_floyd.py -v -s

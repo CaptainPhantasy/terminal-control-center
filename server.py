@@ -851,6 +851,68 @@ async def kill_process(agent_id: str):
 # ---------------------------------------------------------------------------
 
 
+# Track last cron fire time per agent (in-memory; survives via agent_metrics on disk)
+_cron_last_fire: dict[str, float] = {}
+
+
+async def _cron_scheduler_loop():
+    """Background scheduler — every 60s, fire any agent whose cron_expression is due.
+
+    Honors `last_started` from agent_metrics so we don't double-fire within the
+    same minute across server restarts. A fire is just `spawn_process` (the
+    same path the UI uses when you click an agent), which means cron-fired
+    agents show up live in the UI exactly like manually-started ones.
+    """
+    while True:
+        try:
+            await asyncio.sleep(60)
+            agents = load_agents()
+            now = time.time()
+            for agent_id, agent in agents.items():
+                expr = agent.get("cron_expression")
+                if not expr:
+                    continue
+                # When was the last fire for this agent?
+                last = _cron_last_fire.get(agent_id) or agent_metrics.get(agent_id, {}).get(
+                    "last_cron_fire", 0
+                )
+                # Compute the next fire AFTER the last known fire (or 65s ago).
+                since = max(last, now - 65)
+                next_run = compute_next_cron(expr, since=since)
+                if next_run is None:
+                    continue
+                if next_run <= now:
+                    # Skip if a process is already running — cron should not pile up
+                    if agent_id in running_processes and running_processes[agent_id].alive:
+                        continue
+                    try:
+                        await spawn_process(agent_id, agent)
+                        _cron_last_fire[agent_id] = now
+                        agent_metrics.setdefault(agent_id, {})["last_cron_fire"] = now
+                        try:
+                            st = _load_state()
+                            st["running"] = list(running_processes.keys())
+                            st["metrics"] = agent_metrics
+                            _save_state(st)
+                        except Exception:
+                            logger.exception("failed to persist cron state")
+                        logger.info(
+                            "cron fired agent %s (expr=%s)",
+                            agent.get("name", agent_id),
+                            expr,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "cron failed to spawn agent %s",
+                            agent.get("name", agent_id),
+                        )
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.exception("cron scheduler loop error")
+            await asyncio.sleep(5)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Restore running sessions from persisted state (non-auto_start agents too)
@@ -885,7 +947,15 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.warning("Auto-start failed for agent %s: %s", agent_id, agent.get("name", ""))
         await asyncio.sleep(0.5)
+    # Start cron scheduler in the background
+    cron_task = asyncio.create_task(_cron_scheduler_loop())
+    logger.info("cron scheduler started")
     yield
+    cron_task.cancel()
+    try:
+        await cron_task
+    except asyncio.CancelledError:
+        pass
     for agent_id in list(running_processes):
         await kill_process(agent_id)
 
@@ -947,6 +1017,9 @@ async def create_agent(agent_in: AgentCreate):
     )
     agents[agent_id] = new_agent.model_dump()
     save_agents(agents)
+    # Wire up launchd if requested — silently no-op for launchd_type="none"
+    if new_agent.launchd_type != "none":
+        _generate_launchd_plist(agent_id, agents[agent_id])
     return new_agent
 
 
@@ -956,10 +1029,20 @@ async def update_agent(agent_id: str, updates: AgentUpdate):
     if agent_id not in agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     agent = agents[agent_id]
+    prev_launchd_type = agent.get("launchd_type", "none")
     for field, value in updates.model_dump(exclude_none=True).items():
         agent[field] = value
     agents[agent_id] = agent
     save_agents(agents)
+    # If launchd config changed, regenerate or remove the plist accordingly.
+    new_launchd_type = agent.get("launchd_type", "none")
+    automation_fields = {"launchd_type", "launchd_interval", "launchd_watchpath", "command", "directory"}
+    touched_automation = bool(automation_fields & set(updates.model_dump(exclude_none=True).keys()))
+    if touched_automation:
+        if new_launchd_type == "none" and prev_launchd_type != "none":
+            _remove_launchd_plist(agent_id)
+        elif new_launchd_type != "none":
+            _generate_launchd_plist(agent_id, agent)
     return agent
 
 
@@ -969,9 +1052,13 @@ async def delete_agent(agent_id: str):
     if agent_id not in agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     await kill_process(agent_id)
+    # Remove launchd plist before deleting the agent (the function is idempotent
+    # — safe to call even if no plist exists).
+    _remove_launchd_plist(agent_id)
     del agents[agent_id]
     save_agents(agents)
     agent_metrics.pop(agent_id, None)
+    _cron_last_fire.pop(agent_id, None)
     return {"ok": True}
 
 

@@ -11,6 +11,27 @@ This file is **append-only** — never edit historical entries; add new entries 
 
 ## Unreleased — Final Push Closer Hardening Pass
 
+### [2026-04-28 22:01:00 EDT] Wire up CRON scheduler + launchd plist generation
+- **What changed (CRITICAL — CRON and launchd were silently broken):**
+  - `server.py`: `POST /api/agents` now calls `_generate_launchd_plist` when `launchd_type != "none"`. `PUT /api/agents/{id}` regenerates or removes the plist when launchd config changes. `DELETE /api/agents/{id}` now removes the plist before deleting the record. Previously the API stored the schema fields but **never actually wrote the plist or talked to launchctl** — so a daily user setting `launchd_type=timer` got nothing.
+  - `server.py`: added `_cron_scheduler_loop` background task started in `lifespan`. Wakes every 60 seconds, finds any agent whose `cron_expression` is due (via `compute_next_cron`), and spawns it via the same `spawn_process` path the UI uses. Honors `last_cron_fire` so the same minute can't fire twice across a server restart. Skips if a process is already running for that agent (no pile-up).
+  - `tests/test_automation_e2e.py` (new): six end-to-end tests covering plist creation, launchctl-known status, automation-jobs surface, disable/re-enable round-trip, keepalive RunAtLoad, cron-listing, and a real-time 75-second test that creates a `* * * * *` agent and asserts the scheduler actually fires it (verified by sentinel file + uptime check).
+  - `Makefile`: `test-automation`, `test-automation-slow` targets; `test` now includes `test-automation`.
+- **Why:** The user is going to host real launchd-managed and cron-scheduled agents on TCC. Both features had to actually work, not just exist as schema fields. The CRON gap was discovered while writing the integration tests — the schema, validator, helper presets, and `compute_next_cron` were all in place, but **nothing was firing them**. Without this fix, scheduled agents would silently never run.
+- **Files/areas touched:** `server.py` lines ~852-915 (cron scheduler + lifespan), `server.py` lines ~1018-1062 (create/update/delete plist wiring); `tests/test_automation_e2e.py` (new, 224 lines); `Makefile` (test-automation targets).
+- **Tests run:**
+  - `pytest tests/test_automation_e2e.py -v` (excluding slow cron) → 5/5 PASS in 0.57s.
+  - `pytest tests/test_automation_e2e.py::test_cron_scheduler_actually_fires_due_agents -v -s` (75s real-time) → PASS in 44.26s — sentinel file written by cron-fired process.
+  - `pytest tests/test_api_smoke.py tests/test_workflows_ui.py tests/test_automation_e2e.py -v` (excluding slow cron) → 27/27 PASS.
+- **Result:** TCC's launchd integration and CRON scheduling are now functional end-to-end. Daily user can rely on both for hosting persistent agents.
+
+### [2026-04-28 22:01:00 EDT] Strengthened proof iteration: 12 distinct human interactions
+- **What changed:** Rewrote `_run_one_iteration` in `tests/test_proof_floyd.py` to perform 12 distinct keyboard/mouse interactions per iteration (sidebar click, terminal click, 7-char keyboard burst, Ctrl+C, frame hover, search button click, search-input typing, Escape, font-up click, font-down click, terminal refocus, final 'z' keypress). Verification combines deterministic WS byte-counter delta with TUI-redraw observation (the daily-user proof: keystrokes reach the PTY AND the terminal visibly reacts).
+- **Why:** The previous iteration counted "steps" but most were pure waits — only ~4 were real human interactions. The user's mental model is "do real human things repeatedly and prove it works"; the test now does that.
+- **Files/areas touched:** `tests/test_proof_floyd.py` (full rewrite of `_run_one_iteration`); `tests/test_workflows_ui.py` (workflow 3 redraw assertion replaces literal-echo bonus check that was unreliable for TUIs).
+- **Tests run:** `RUN_PROOF=1 pytest tests/test_proof_floyd.py -v -s` → 10/10 PASS in 93.86s. Per-iteration screenshots in `tests/artifacts/proof_floyd/proof_iter_NN.png`; full timestamped log in `tests/artifacts/proof_floyd/proof_floyd_log.txt`.
+- **Result:** Each of the 10 consecutive headed Chromium sessions performs 12 real human keyboard/mouse interactions on the live FLOYD-STABILITY terminal after a fresh server bounce, with deterministic verification.
+
 ### [2026-04-28 21:48:30 EDT] PO critique — input-validation hardening
 - **What changed:**
   - `server.py`: added `validate_name` field validator on both `AgentCreate` and `AgentUpdate`. Rejects empty/whitespace-only names, names longer than 100 chars, names containing `/`, `\`, NUL, or any control character. Returns HTTP 422 with a clear message.

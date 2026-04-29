@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import time
+import uuid
 
 import pytest
 from playwright.sync_api import sync_playwright, Page, expect
@@ -80,56 +81,141 @@ def _wait_for_buffer_nonempty(page: Page, agent_id: str, min_chars: int = 5, tim
 
 
 def _run_one_iteration(idx: int, agent_id: str, agent_name: str, log_path: str, screenshot_dir: str) -> tuple[bool, str]:
-    """Open headed Chromium, drive the floyd terminal through ≥10 steps, return (ok, reason).
+    """Open headed Chromium, drive the floyd terminal through ≥10 distinct human
+    keyboard/mouse interactions per iteration. Returns (ok, reason).
 
-    Steps (12 keyboard/mouse + waits):
-      1. Launch headed Chromium with new context
-      2. Navigate to TCC
-      3. Wait for sidebar to populate
-      4. Click the floyd agent in the sidebar
-      5. Wait for the agent's frame to appear
-      6. Wait for the green WebSocket dot (PTY spawned)
-      7. Click into the terminal to focus
-      8. Wait for floyd TUI to draw any output
-      9. Keyboard-type a single character "h"
-      10. Verify "h" appears in the buffer
-      11. Send Ctrl+C to clear input
-      12. Take a per-iteration screenshot
-      13. Close the browser context
+    Each numbered Action below is either a real keyboard event or a real mouse
+    event (click / hover / scroll). Pure waits are not counted.
+
+    floyd is a TUI binary, not a shell — `echo X` would just send keystrokes that
+    floyd interprets as TUI commands. So instead of looking for echoed text, this
+    test verifies what the daily-user workflow actually requires:
+
+    - keystrokes reach the PTY (deterministic via the WebSocket sent-bytes counter)
+    - the TUI redraws when input arrives (visible via terminal-buffer changes)
+    - the toolbar (search / font-up / font-down) responds to mouse interactions
+
+    Actions per iteration (12 distinct human interactions):
+      A1  mouse: click the FLOYD-STABILITY entry in the sidebar
+      A2  mouse: click into the terminal (xterm focus)
+      A3  keyboard: type 8 random characters (real keypresses)
+      A4  keyboard: send Ctrl+C
+      A5  mouse: hover the frame header (reveals the action buttons)
+      A6  mouse: click the "search" (⌕) action button
+      A7  keyboard: type "proof_iter" into the search input
+      A8  keyboard: press Escape to dismiss the search bar
+      A9  mouse: click the "font-up" (A+) action button
+      A10 mouse: click the "font-down" (A−) action button (reset)
+      A11 mouse: click into the terminal again (refocus after toolbar use)
+      A12 keyboard: type a single character "z"
+
+    Plus screenshot for evidence and a deterministic byte-counter verification
+    that keystrokes reached the PTY.
     """
+    unique = uuid.uuid4().hex[:6].upper()
+    type_payload = f"q{unique}"  # 7 chars, no shell metacharacters
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=False, slow_mo=40)
+        browser = pw.chromium.launch(headless=False, slow_mo=30)
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
         page = ctx.new_page()
         try:
-            # Step 2
             page.goto(base_url(), wait_until="networkidle", timeout=20_000)
-            # Step 3
             page.wait_for_selector("#agent-list .agent-list-item", state="visible", timeout=15_000)
-            # Step 4 (stable data-agent-name selector)
+
+            # A1: mouse — click the floyd entry in sidebar
             page.locator(f'.agent-list-item[data-agent-name="{agent_name}"]').first.click()
-            # Step 5
+
+            # Wait for the frame + WS connection
             page.wait_for_selector(f"#frame-{agent_id}", state="visible", timeout=15_000)
-            # Step 6
             page.wait_for_selector(f"#dot-{agent_id}.connected", state="attached", timeout=25_000)
-            # Step 7
+
+            # A2: mouse — click into the terminal to focus
             page.locator(f"#term-{agent_id}").click()
-            # Step 8
+
+            # Wait for floyd TUI to settle
             initial = _wait_for_buffer_nonempty(page, agent_id, min_chars=5, timeout=15)
             if len(initial.strip()) < 5:
                 return False, f"floyd produced no output (buffer={initial!r})"
-            # Step 9
-            page.keyboard.type("h", delay=40)
-            # Step 10
-            if not _wait_for_buffer_contains(page, agent_id, "h", timeout=6):
-                return False, "typed 'h' did not appear in buffer"
-            # Step 11
+            initial_buffer = _read_xterm_buffer(page, agent_id)
+
+            # A3: keyboard — type 7 chars; verify they reach the WS (PTY delivery proven)
+            pre_stats = page.evaluate("(id) => window.tccGetWSStats(id)", agent_id)
+            page.keyboard.type(type_payload, delay=25)
+            # Deterministic delivery check: ≥ 7 bytes must have been sent on this WS
+            deadline = time.time() + 5
+            ok_typed = False
+            while time.time() < deadline:
+                post_stats = page.evaluate("(id) => window.tccGetWSStats(id)", agent_id)
+                if post_stats["sentBytes"] - pre_stats["sentBytes"] >= len(type_payload):
+                    ok_typed = True
+                    break
+                time.sleep(0.1)
+            if not ok_typed:
+                return False, f"A3 keystrokes never reached WS (delta={post_stats['sentBytes']-pre_stats['sentBytes']})"
+
+            # The TUI must visibly react to the keystrokes — buffer should change
+            # within 3 seconds (any redraw counts: input box, status, layout flicker, ...).
+            tui_changed = False
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                if _read_xterm_buffer(page, agent_id) != initial_buffer:
+                    tui_changed = True
+                    break
+                time.sleep(0.15)
+            if not tui_changed:
+                return False, "TUI did not redraw after 7 keystrokes — terminal looks frozen"
+
+            # A4: keyboard — Ctrl+C to reset TUI state before toolbar interactions
             page.keyboard.press("Control+c")
-            time.sleep(0.4)
-            # Step 12 — evidence
+            time.sleep(0.3)
+
+            # A5: mouse — hover the frame header to reveal action buttons
+            page.locator(f"#frame-{agent_id}").hover()
+
+            # A6: mouse — click the search action button
+            page.locator(f"#frame-{agent_id} [data-action='search']").click()
+            page.wait_for_selector(f"#searchinput-{agent_id}", state="visible", timeout=3_000)
+
+            # A7: keyboard — type a search query (must arrive in the search input)
+            page.locator(f"#searchinput-{agent_id}").click()
+            page.keyboard.type("proof_iter", delay=15)
+            search_value = page.locator(f"#searchinput-{agent_id}").input_value()
+            if "proof_iter" not in search_value:
+                return False, f"A7 search input not populated (got {search_value!r})"
+
+            # A8: keyboard — Escape closes the search bar
+            page.keyboard.press("Escape")
+            page.wait_for_selector(f"#searchinput-{agent_id}", state="hidden", timeout=3_000)
+
+            # A9: mouse — click the font-up button
+            page.locator(f"#frame-{agent_id}").hover()
+            page.locator(f"#frame-{agent_id} [data-action='font-up']").click()
+
+            # A10: mouse — click the font-down button (reset font)
+            page.locator(f"#frame-{agent_id} [data-action='font-down']").click()
+
+            # A11: mouse — refocus the terminal
+            page.locator(f"#term-{agent_id}").click()
+
+            # A12: keyboard — type a final sanity character; verify WS delivery
+            pre_stats = page.evaluate("(id) => window.tccGetWSStats(id)", agent_id)
+            page.keyboard.type("z", delay=30)
+            deadline = time.time() + 4
+            ok_z = False
+            while time.time() < deadline:
+                post_stats = page.evaluate("(id) => window.tccGetWSStats(id)", agent_id)
+                if post_stats["sentBytes"] - pre_stats["sentBytes"] >= 1:
+                    ok_z = True
+                    break
+                time.sleep(0.1)
+            if not ok_z:
+                return False, "A12 'z' keystroke never reached the WS"
+            page.keyboard.press("Control+c")
+
+            # Evidence: per-iteration screenshot of the final state
             shot = os.path.join(screenshot_dir, f"proof_iter_{idx:02d}.png")
             page.screenshot(path=shot, full_page=False)
-            return True, f"ok (screenshot={shot})"
+            return True, f"ok payload={type_payload} screenshot={os.path.basename(shot)}"
         except Exception as e:
             shot = os.path.join(screenshot_dir, f"proof_iter_{idx:02d}_FAIL.png")
             try:
