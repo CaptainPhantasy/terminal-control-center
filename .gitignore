@@ -13,6 +13,10 @@ layouts.json
 .env*
 !.env.example
 
+# Secrets — auth signing key + unlock PIN (NEVER commit; leaking .tcc-secret allows forging session cookies)
+.tcc-secret
+.tcc-pin
+
 # OS
 .DS_Store
 

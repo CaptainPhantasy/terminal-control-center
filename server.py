@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 import uvicorn
+import tcc_auth
 
 logging.basicConfig(
     level=logging.INFO,
@@ -915,38 +916,17 @@ async def _cron_scheduler_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Restore running sessions from persisted state (non-auto_start agents too)
+    # Metrics restore only — no session restore or auto-start (per Douglas 2026-06-15)
+    # Agents remain defined in agents.json and launchable from the UI on any device.
     state = _load_state()
     agents = load_agents()
-    # Restore metrics
     if state.get("metrics"):
         for k, v in state["metrics"].items():
             agent_metrics[k] = v
-    # Restore running sessions (except auto_start which we handle separately)
-    running_to_restore = [aid for aid in state.get("running", []) if aid not in running_processes and aid in agents]
-    running_to_restore.sort(key=lambda aid: (agents[aid].get("order", 0), agents[aid].get("name", "")))
-    for agent_id in running_to_restore:
-        if not agents[agent_id].get("auto_start", False):  # skip auto_start (handled below)
-            try:
-                await spawn_process(agent_id, agents[agent_id])
-                logger.info("Restored session: %s", agent_id)
-            except Exception:
-                logger.warning("Failed to restore session %s", agent_id)
-    # Auto-start agents: sorted by order ascending, then name, with 500ms stagger
-    auto_start_agents = [
-        (agent_id, agent)
-        for agent_id, agent in agents.items()
-        if agent.get("auto_start", False) and agent_id not in running_processes
-    ]
-    auto_start_agents.sort(key=lambda x: (x[1].get("order", 0), x[1].get("name", "")))
-    for agent_id, agent in auto_start_agents:
-        try:
-            await spawn_process(agent_id, agent)
-            logger.info("Auto-start [%s] order=%s: %s",
-                        agent.get("name", agent_id), agent.get("order", 0), agent_id)
-        except Exception:
-            logger.warning("Auto-start failed for agent %s: %s", agent_id, agent.get("name", ""))
-        await asyncio.sleep(0.5)
+    # Clear stale running list so old sessions don't linger
+    state["running"] = []
+    _save_state(state)
+    logger.info("Startup: %d agents available, 0 auto-started", len(agents))
     # Start cron scheduler in the background
     cron_task = asyncio.create_task(_cron_scheduler_loop())
     logger.info("cron scheduler started")
@@ -1413,6 +1393,10 @@ async def get_scrollback_stats(agent_id: str):
 @app.websocket("/ws/{agent_id}")
 async def websocket_endpoint(websocket: WebSocket, agent_id: str):
     await websocket.accept()
+    if not tcc_auth.ws_authed(websocket):
+        await websocket.send_json({"type": "status", "status": "error", "message": "locked"})
+        await websocket.close()
+        return
     agents = load_agents()
     if agent_id not in agents:
         await websocket.send_json(
@@ -1688,5 +1672,7 @@ async def serve_index():
     return FileResponse("index.html")
 
 
+tcc_auth.install_auth(app)
+
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 9527)))
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 9527)))

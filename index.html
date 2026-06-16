@@ -268,6 +268,52 @@
         .ctx-menu-item:hover { background: var(--bg-input); color: var(--text-bright); }
         .ctx-menu-item .shortcut { opacity: 0.4; font-size: 0.7rem; }
         .ctx-menu-sep { height: 1px; background: var(--border); margin: 4px 0; }
+        /* ---- Keyboard control bar (mobile/touch) ---- */
+        .kbd-bar {
+            display: none; flex-wrap: wrap; gap: 3px; padding: 5px 6px;
+            background: var(--bg-header); border-top: 1px solid var(--border);
+            flex-shrink: 0; user-select: none;
+        }
+        .kbd-bar.visible { display: flex; }
+        .kbd-bar .kbd-group { display: flex; gap: 3px; }
+        .kbd-bar .kbd-sep { width: 1px; background: var(--border); margin: 0 2px; }
+        .kbd-key {
+            min-width: 30px; height: 30px; border-radius: 5px; border: 1px solid var(--border);
+            background: var(--bg-input); color: var(--text-bright); font-size: 0.72rem;
+            display: flex; align-items: center; justify-content: center; cursor: pointer;
+            transition: background 0.1s; -webkit-tap-highlight-color: transparent;
+            font-family: -apple-system, system-ui, sans-serif; padding: 0 6px;
+        }
+        .kbd-key:active { background: var(--accent); color: #000; }
+        .kbd-key.wide { min-width: 44px; }
+        .kbd-key.extra { min-width: 54px; }
+        @media (max-width: 768px) { .kbd-bar.auto-show { display: flex; } }
+        /* ---- Command snippets bar ---- */
+        .snippets-bar {
+            display: none; align-items: center; gap: 4px; padding: 4px 6px;
+            background: var(--bg-header); border-top: 1px solid var(--border);
+            flex-shrink: 0; user-select: none; overflow-x: auto;
+        }
+        .snippets-bar.visible { display: flex; }
+        .snippets-list { display: flex; gap: 4px; flex: 1; overflow-x: auto; }
+        .snippet-chip {
+            background: var(--bg-input); border: 1px solid var(--border); color: var(--text-bright);
+            border-radius: 4px; padding: 3px 8px; font-size: 0.72rem; cursor: pointer; white-space: nowrap;
+            display: flex; align-items: center; gap: 4px; -webkit-tap-highlight-color: transparent;
+        }
+        .snippet-chip:active { background: var(--accent); color: #000; }
+        .snippet-chip .snip-del { opacity: 0.4; font-size: 0.9rem; }
+        .snippets-add { flex-shrink: 0; }
+        /* ---- Push notification permission button ---- */
+        .notif-btn { font-size: 0.8rem; }
+        .notif-btn.active { color: var(--accent); }
+        /* ---- Quick-start-all bar ---- */
+        .quick-actions {
+            display: flex; gap: 6px; padding: 6px 12px; background: var(--bg-header);
+            border-bottom: 1px solid var(--border); align-items: center; flex-shrink: 0;
+        }
+        .quick-actions .btn { font-size: 0.75rem; }
+        @media (min-width: 769px) { .mobile-only { display: none !important; } }
 
         /* ---- Command palette ---- */
         .cmd-palette-overlay {
@@ -461,6 +507,9 @@
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <span style="font-size:0.7rem; opacity:0.5;">Terminal Control Center</span>
                 <div style="display:flex; gap:4px;">
+                    <button class="btn-icon notif-btn" id="notif-toggle" title="Enable push notifications">🔔</button>
+                    <button class="btn-icon" id="quick-start-btn" title="Start all agents">▶▶</button>
+                    <button class="btn-icon" id="quick-stop-btn" title="Stop all agents">⏹⏹</button>
                     <button class="btn-icon" id="import-btn" title="Import agents">⬆</button>
                     <button class="btn-icon" id="export-btn" title="Export agents">⬇</button>
                     <button class="btn-icon" id="theme-toggle" title="Toggle theme">◑</button>
@@ -1049,7 +1098,7 @@
             const frame = document.createElement('div');
             frame.className = 'terminal-frame';
             frame.id = `frame-${agent.id}`;
-            frame.draggable = false; // We handle drag via header
+            frame.draggable = false;
             frame.innerHTML = `
                 <div class="frame-header" draggable="true" data-agent-id="${agent.id}">
                     <div class="frame-dot" id="dot-${agent.id}"></div>
@@ -1061,6 +1110,8 @@
                         <button class="btn-icon" data-action="font-up" title="Increase font">A+</button>
                         <button class="btn-icon" data-action="download" title="Download output">⬇</button>
                         <button class="btn-icon" data-action="search" title="Search (Ctrl+F)">⌕</button>
+                        <button class="btn-icon" data-action="snippets" title="Command Snippets">⚡</button>
+                        <button class="btn-icon" data-action="keyboard" title="Keyboard">⌨</button>
                         <button class="btn-icon" data-action="pin" title="Pin/Unpin">📌</button>
                         <button class="btn-icon" data-action="restart" title="Restart">↻</button>
                         <button class="btn-icon" data-action="fullscreen" title="Fullscreen">⤢</button>
@@ -1075,6 +1126,54 @@
                     <button class="btn-icon" data-search="close">✕</button>
                 </div>
                 <div class="terminal-container" id="term-${agent.id}"></div>
+                <div class="snippets-bar" id="snippets-${agent.id}">
+                    <div class="snippets-list" id="snippets-list-${agent.id}"></div>
+                    <button class="btn btn-sm snippets-add" title="Add snippet">+</button>
+                </div>
+                <div class="kbd-bar" id="kbd-${agent.id}">
+                    <div class="kbd-group">
+                        <div class="kbd-key" data-key="esc" title="Escape">Esc</div>
+                        <div class="kbd-key" data-key="tab" title="Tab">⇥</div>
+                    </div>
+                    <div class="kbd-sep"></div>
+                    <div class="kbd-group">
+                        <div class="kbd-key" data-key="up" title="Arrow Up">↑</div>
+                        <div class="kbd-key" data-key="down" title="Arrow Down">↓</div>
+                        <div class="kbd-key" data-key="left" title="Arrow Left">←</div>
+                        <div class="kbd-key" data-key="right" title="Arrow Right">→</div>
+                    </div>
+                    <div class="kbd-sep"></div>
+                    <div class="kbd-group">
+                        <div class="kbd-key" data-key="home" title="Home">⇤</div>
+                        <div class="kbd-key" data-key="end" title="End">⇥⇥</div>
+                        <div class="kbd-key" data-key="pgup" title="Page Up">PgUp</div>
+                        <div class="kbd-key" data-key="pgdn" title="Page Down">PgDn</div>
+                        <div class="kbd-key" data-key="delete" title="Forward Delete">⌦</div>
+                    </div>
+                    <div class="kbd-sep"></div>
+                    <div class="kbd-group">
+                        <div class="kbd-key extra" data-key="ctrlc" title="Ctrl+C (interrupt)">^C</div>
+                        <div class="kbd-key extra" data-key="ctrld" title="Ctrl+D (EOF)">^D</div>
+                        <div class="kbd-key extra" data-key="ctrlz" title="Ctrl+Z (suspend)">^Z</div>
+                    </div>
+                    <div class="kbd-sep"></div>
+                    <div class="kbd-group">
+                        <div class="kbd-key extra" data-key="ctrla" title="Ctrl+A (line start)">^A</div>
+                        <div class="kbd-key extra" data-key="ctrle" title="Ctrl+E (line end)">^E</div>
+                        <div class="kbd-key extra" data-key="ctrlr" title="Ctrl+R (reverse search)">^R</div>
+                        <div class="kbd-key extra" data-key="ctrlw" title="Ctrl+W (delete word)">^W</div>
+                        <div class="kbd-key extra" data-key="ctrlu" title="Ctrl+U (delete line)">^U</div>
+                        <div class="kbd-key extra" data-key="ctrll" title="Ctrl+L (clear)">^L</div>
+                    </div>
+                    <div class="kbd-sep"></div>
+                    <div class="kbd-group">
+                        <div class="kbd-key" data-key="pipe" title="Pipe">|</div>
+                        <div class="kbd-key" data-key="tilde" title="Tilde">~</div>
+                        <div class="kbd-key" data-key="backtick" title="Backtick">\`</div>
+                        <div class="kbd-key" data-key="slash" title="Slash">/</div>
+                        <div class="kbd-key" data-key="dollar" title="Dollar">$</div>
+                    </div>
+                </div>
             `;
             container.appendChild(frame);
 
@@ -1109,10 +1208,11 @@
             } catch (e) {}
             fitAddon.fit();
 
-            // Bell handler — visual flash
+            // Bell handler — visual flash + push notification
             term.onBell(() => {
                 frame.classList.add('bell-flash');
                 setTimeout(() => frame.classList.remove('bell-flash'), 300);
+                notifyPush(agent.label || agent.name, '🔔 Bell', 'bell');
             });
 
             const writeQueue = createWriteQueue(term);
@@ -1168,6 +1268,20 @@
                     state.ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
                 }
             });
+            frame.querySelector('[data-action="keyboard"]').addEventListener('click', () => toggleKeyboard(agent.id));
+            frame.querySelector('[data-action="snippets"]').addEventListener('click', () => toggleSnippets(agent.id));
+            frame.querySelector('.snippets-add').addEventListener('click', () => addSnippetPrompt(agent.id));
+            renderSnippets(agent.id);
+            // Keyboard bar key dispatch
+            const kbdBar = document.getElementById(`kbd-${agent.id}`);
+            kbdBar.addEventListener('click', e => {
+                const key = e.target.closest('.kbd-key');
+                if (key) handleKbdKey(agent.id, key.dataset.key);
+            });
+            // Auto-show keyboard bar on touch devices
+            if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
+                kbdBar.classList.add('auto-show');
+            }
 
             // Search bar
             const searchInput = document.getElementById(`searchinput-${agent.id}`);
@@ -1262,6 +1376,134 @@
                     if (frame) grid.appendChild(frame);
                 });
             } catch {}
+        }
+
+        // ---- FEATURE: Keyboard control bank ----
+        const KBD_SEQUENCES = {
+            esc: '\x1b', tab: '\t', up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
+            home: '\x1b[H', end: '\x1b[F', pgup: '\x1b[5~', pgdn: '\x1b[6~', delete: '\x1b[3~',
+            ctrlc: '\x03', ctrld: '\x04', ctrlz: '\x1a', ctrla: '\x01', ctrle: '\x05',
+            ctrlr: '\x12', ctrlw: '\x17', ctrlu: '\x15', ctrll: '\x0c',
+            pipe: '|', tilde: '~', backtick: '`', slash: '/', dollar: '$',
+        };
+
+        function sendToTerminal(agentId, data) {
+            const state = agents.get(agentId);
+            if (!state || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+                toast('Terminal not connected', 'error'); return;
+            }
+            if (broadcastMode) {
+                agents.forEach(s => { if (s.ws && s.ws.readyState === WebSocket.OPEN) s.ws.send(data); });
+            } else {
+                state.ws.send(data);
+            }
+            state.term.focus();
+        }
+
+        function handleKbdKey(agentId, key) {
+            const seq = KBD_SEQUENCES[key];
+            if (seq !== undefined) sendToTerminal(agentId, seq);
+        }
+
+        function toggleKeyboard(agentId) {
+            const bar = document.getElementById(`kbd-${agentId}`);
+            bar.classList.toggle('visible');
+            if (!bar.classList.contains('visible')) {
+                const state = agents.get(agentId); if (state) state.term.focus();
+            }
+        }
+
+        // ---- FEATURE: Command snippets (one-tap macros) ----
+        function getSnippets(agentId) {
+            const all = JSON.parse(localStorage.getItem('tcc-snippets') || '{}');
+            return all[agentId] || ['git status', 'ls -la', 'pwd'];
+        }
+
+        function setSnippets(agentId, arr) {
+            const all = JSON.parse(localStorage.getItem('tcc-snippets') || '{}');
+            all[agentId] = arr;
+            localStorage.setItem('tcc-snippets', JSON.stringify(all));
+        }
+
+        function renderSnippets(agentId) {
+            const list = document.getElementById(`snippets-list-${agentId}`);
+            if (!list) return;
+            const snippets = getSnippets(agentId);
+            list.innerHTML = snippets.map((s, i) =>
+                `<div class="snippet-chip" data-snip="${esc(s)}" title="${esc(s)}">${esc(s.length > 16 ? s.slice(0,16)+'…' : s)}<span class="snip-del" data-snip-del="${i}">✕</span></div>`
+            ).join('');
+        }
+
+        function toggleSnippets(agentId) {
+            const bar = document.getElementById(`snippets-${agentId}`);
+            bar.classList.toggle('visible');
+            if (bar.classList.contains('visible')) {
+                renderSnippets(agentId);
+                bar.querySelector('.snippets-list').onclick = e => {
+                    const del = e.target.closest('[data-snip-del]');
+                    if (del) { e.stopPropagation(); const arr = getSnippets(agentId); arr.splice(parseInt(del.dataset.snipDel),1); setSnippets(agentId, arr); renderSnippets(agentId); return; }
+                    const chip = e.target.closest('[data-snip]');
+                    if (chip) sendToTerminal(agentId, chip.dataset.snip + '\n');
+                };
+            }
+        }
+
+        function addSnippetPrompt(agentId) {
+            const cmd = prompt('Enter command to add as snippet:');
+            if (cmd && cmd.trim()) { const arr = getSnippets(agentId); arr.push(cmd.trim()); setSnippets(agentId, arr); renderSnippets(agentId); }
+        }
+
+        // ---- FEATURE: Browser push notifications ----
+        let notifEnabled = false;
+        async function enableNotifications() {
+            if (!('Notification' in window)) { toast('Notifications not supported', 'error'); return; }
+            if (Notification.permission === 'granted') { notifEnabled = true; toast('Notifications on', 'info'); return; }
+            const perm = await Notification.requestPermission();
+            notifEnabled = (perm === 'granted');
+            toast(notifEnabled ? 'Notifications enabled' : 'Notifications denied', notifEnabled ? 'info' : 'error');
+        }
+
+        function notifyPush(title, body, tag) {
+            if (!notifEnabled || Notification.permission !== 'granted') return;
+            if (document.visibilityState === 'visible') return; // only when backgrounded
+            try { new Notification(title, { body, tag: tag || 'tcc' }); } catch {}
+        }
+
+        // ---- FEATURE: Quick start/stop all agents ----
+        async function quickStartAll() {
+            const ids = [...agents.keys()];
+            toast(`Starting ${ids.length} agent${ids.length !== 1 ? 's' : ''}…`, 'info');
+            for (const id of ids) {
+                try { await fetch(`/api/agents/${id}/start`, { method: 'POST' }); } catch {}
+            }
+            toast('All agents started', 'info');
+        }
+
+        async function quickStopAll() {
+            try {
+                await fetch('/api/agents/bulk-stop', { method: 'POST' });
+                toast('All agents stopped', 'info');
+            } catch { toast('Stop all failed', 'error'); }
+        }
+
+        // ---- FEATURE: Swipe navigation between terminals (mobile) ----
+        let touchStartX = 0, touchStartY = 0;
+        function initSwipeNav() {
+            const grid = document.getElementById('grid-container');
+            grid.addEventListener('touchstart', e => {
+                touchStartX = e.touches[0].clientX; touchStartY = e.touches[0].clientY;
+            }, { passive: true });
+            grid.addEventListener('touchend', e => {
+                if (currentView !== 'tabs') return;
+                const dx = e.changedTouches[0].clientX - touchStartX;
+                const dy = e.changedTouches[0].clientY - touchStartY;
+                if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 2) {
+                    const ids = [...agents.keys()];
+                    const idx = ids.indexOf(activeTabId);
+                    if (dx < 0 && idx < ids.length - 1) { activeTabId = ids[idx + 1]; applyView(); }
+                    else if (dx > 0 && idx > 0) { activeTabId = ids[idx - 1]; applyView(); }
+                }
+            }, { passive: true });
         }
 
         // ---- Font size ----
@@ -1369,8 +1611,10 @@
 
             ws.onclose = () => {
                 clearInterval(state.bufPollTimer);
+                const wasConnected = state.status === 'connected';
                 setStatus(agentId, 'disconnected');
                 state.writeQueue('\r\n\x1b[90m[Disconnected]\x1b[0m\r\n');
+                if (wasConnected) notifyPush('TCC', `${state.agent.label || state.agent.name} disconnected`, 'disconnect');
                 scheduleReconnect(agentId);
             };
 
@@ -1838,6 +2082,10 @@
             initPresets();
             initTagManager();
             initCommandPalette();
+            initSwipeNav();
+            document.getElementById('notif-toggle').addEventListener('click', enableNotifications);
+            document.getElementById('quick-start-btn').addEventListener('click', quickStartAll);
+            document.getElementById('quick-stop-btn').addEventListener('click', quickStopAll);
             try {
                 const res = await fetch('/api/agents');
                 if (res.ok) {
