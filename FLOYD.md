@@ -1,7 +1,7 @@
 # terminal-control-center — FLOYD.md
-**Version:** 1.0.0
+**Version:** 1.7.2
 **Initialized:** 2026-04-09
-**Governance:** .supercache/ v1.0.0
+**Governance:** .supercache/ v1.7.2
 
 ---
 
