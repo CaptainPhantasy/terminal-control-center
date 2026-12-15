@@ -1105,6 +1105,11 @@
                 });
             } catch { toast('Rename failed', 'error'); return; }
             if (!r.ok) { const e = await r.json().catch(() => ({})); toast(e.detail || 'Rename failed', 'error'); return; }
+            // The renamed tag is the same selection under a new name. If it was the active
+            // filter, follow it: refreshTagsEverywhere() rewrites every agent's tags and
+            // re-applies the filter, and a filter still holding the old name would match
+            // nothing — every terminal and sidebar entry would vanish with no chip to show why.
+            if (activeTagFilter === oldName) activeTagFilter = newName;
             await refreshTagsEverywhere();
         }
 
@@ -1564,6 +1569,40 @@
         // Uses the bulk endpoints that actually exist on the server (/api/bulk/start,
         // /api/bulk/stop) and checks the HTTP status — fetch() resolves on 4xx/5xx, so a
         // bare await would report success for a request the server never served.
+
+        // The stopped/reconnect guard, as two primitives — the ONLY places that put a
+        // terminal into the stopped state or take it back out. Every stop path (single stop,
+        // Stop All, delete, restart) goes through stopTerminal; every resume (explicit
+        // connect, Start All) goes through resumeTerminal -> connectWS. stopTerminal cancels
+        // any pending reconnect, detaches the socket so its close event is ignored, and
+        // closes it; the flag it sets is what ws.onclose consults so a deliberate stop is
+        // never undone by an automatic reconnect respawning the PTY on the server.
+        function stopTerminal(id) {
+            const s = agents.get(id);
+            if (!s) return;
+            s.stoppedByUser = true;
+            clearTimeout(s.reconnectTimer);
+            s.reconnectTimer = null;
+            const ws = s.ws;
+            s.ws = null;              // the closing socket is no longer "ours": onclose is ignored
+            if (ws) { ws.onclose = null; ws.onmessage = null; ws.onopen = null; try { ws.close(); } catch {} }
+            clearInterval(s.bufPollTimer);
+            setStatus(id, 'stopped');
+        }
+        function resumeTerminal(id) {
+            const s = agents.get(id);
+            if (!s) return;
+            s.stoppedByUser = false;
+            s.reconnectDelay = 500;
+            connectWS(id);
+        }
+        // A socket's onclose must only act if that socket is still the terminal's current one;
+        // a socket detached by stopTerminal or replaced by a newer connectWS closes silently.
+        function isCurrentSocket(id, ws) {
+            const s = agents.get(id);
+            return !!s && s.ws === ws;
+        }
+
         async function quickStartAll() {
             const ids = [...agents.keys()];
             toast(`Starting ${ids.length} agent${ids.length !== 1 ? 's' : ''}…`, 'info');
@@ -1573,23 +1612,32 @@
                 ok = r.ok;
             } catch {}
             if (!ok) { toast('Start all failed', 'error'); return; }
+            // The server has started the processes; now bring the terminals along. A terminal
+            // that was stopped (by Stop, Stop All or a deliberate disconnect) still has its
+            // reconnect guard up, so a metadata refresh alone would leave it showing
+            // "stopped" with no output and no input. Reconnect every terminal that is not
+            // live; the WS handler attaches to the running process and replays scrollback.
+            agents.forEach((s, id) => {
+                if (s.stoppedByUser || !s.ws || s.ws.readyState !== WebSocket.OPEN) resumeTerminal(id);
+            });
             setTimeout(reloadAgents, 800);
             toast('All agents started', 'success');
         }
 
         async function quickStopAll() {
+            // Install the stop guard on every terminal BEFORE awaiting the request. The server
+            // stops agents sequentially and each stop closes its WebSocket; without the guard
+            // already in place, ws.onclose schedules a reconnect, the reconnect reaches the WS
+            // handler, which spawns the agent again, and the bulk loop never revisits it —
+            // leaving processes running behind terminals labelled stopped.
+            const ids = [...agents.keys()];
+            ids.forEach(stopTerminal);
             let ok = false;
             try {
                 const r = await fetch('/api/bulk/stop', { method: 'POST' });
                 ok = r.ok;
             } catch {}
             if (!ok) { toast('Stop all failed', 'error'); return; }
-            agents.forEach((s, id) => {
-                s.stoppedByUser = true;
-                clearTimeout(s.reconnectTimer);
-                try { if (s.ws) s.ws.close(); } catch {}
-                setStatus(id, 'stopped');
-            });
             toast('All agents stopped', 'success');
         }
 
@@ -1655,6 +1703,15 @@
             if (!state) return;
             // An explicit connect means "run this terminal" again, so lift the stop guard here.
             state.stoppedByUser = false;
+            clearTimeout(state.reconnectTimer);
+            state.reconnectTimer = null;
+            // Detach any previous socket so its (now irrelevant) close event cannot flip this
+            // terminal to "disconnected" or schedule a reconnect under the new socket.
+            const prev = state.ws;
+            if (prev && prev.readyState !== WebSocket.CLOSED) {
+                prev.onclose = null; prev.onmessage = null; prev.onopen = null;
+                try { prev.close(); } catch {}
+            }
 
             const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
             const ws = new WebSocket(`${protocol}//${location.host}/ws/${agentId}`);
@@ -1720,6 +1777,9 @@
 
             ws.onclose = () => {
                 clearInterval(state.bufPollTimer);
+                // Only the terminal's current socket may drive its status. A socket that
+                // stopTerminal detached, or that connectWS replaced, closes silently.
+                if (!isCurrentSocket(agentId, ws)) return;
                 const wasConnected = state.status === 'connected';
                 // A deliberate stop must stay stopped: reconnecting would respawn the PTY
                 // on the server (the WS handler auto-starts), silently undoing the stop.
@@ -1736,6 +1796,8 @@
         function scheduleReconnect(agentId) {
             const state = agents.get(agentId);
             if (!state) return;
+            // A stopped terminal never reconnects on its own; only resumeTerminal lifts this.
+            if (state.stoppedByUser) return;
             clearTimeout(state.reconnectTimer);
             if (!state.frame.querySelector('.reconnect-overlay')) {
                 const ov = document.createElement('div');
@@ -1745,6 +1807,8 @@
                 state.frame.querySelector('.terminal-container').appendChild(ov);
             }
             state.reconnectTimer = setTimeout(() => {
+                state.reconnectTimer = null;
+                if (state.stoppedByUser) return;
                 state.reconnectDelay = Math.min(state.reconnectDelay * 1.5, 10000);
                 connectWS(agentId);
             }, state.reconnectDelay);
@@ -1763,9 +1827,7 @@
         async function doDeleteAgent(id) {
             const state = agents.get(id);
             if (!state) return;
-            state.stoppedByUser = true;  // never reconnect a terminal we are disposing
-            clearTimeout(state.reconnectTimer);
-            try { if (state.ws) state.ws.close(); } catch {}
+            stopTerminal(id);  // never reconnect a terminal we are disposing
             try {
                 const r = await fetch(`/api/agents/${id}`, { method: 'DELETE' });
                 if (!r.ok) throw new Error();
@@ -1800,16 +1862,17 @@
         async function stopAgent(id) {
             const state = agents.get(id);
             if (!state) return;
-            state.stoppedByUser = true;
-            clearTimeout(state.reconnectTimer);
-            try { if (state.ws) state.ws.close(); } catch {}
+            stopTerminal(id);  // guard + cancel reconnect + detach socket, before the request
             let ok = false;
             try {
                 const r = await fetch(`/api/agents/${id}/stop`, { method: 'POST' });
                 ok = r.ok;
             } catch {}
-            if (!ok) { toast(`Failed to stop "${state.agent.name}"`, 'error'); return; }
-            setStatus(id, 'stopped');
+            if (!ok) {
+                toast(`Failed to stop "${state.agent.name}"`, 'error');
+                resumeTerminal(id);  // the process is still running: reconnect rather than show a false "stopped"
+                return;
+            }
             state.term.write('\r\n\x1b[90m[Stopped]\x1b[0m\r\n');
             toast(`Stopped "${state.agent.name}"`, 'success');
         }
@@ -1817,15 +1880,13 @@
         async function restartAgent(id) {
             const state = agents.get(id);
             if (!state) return;
-            state.stoppedByUser = true;  // suppress the close-triggered reconnect below
-            clearTimeout(state.reconnectTimer);
-            try { if (state.ws) state.ws.close(); } catch {}
+            stopTerminal(id);  // suppress the close-triggered reconnect, then resume fresh
             try {
                 await fetch(`/api/agents/${id}/restart`, { method: 'POST' });
             } catch {}
             state.term.clear();
             state.term.write('\x1b[90m[Restarting…]\x1b[0m\r\n');
-            setTimeout(() => connectWS(id), 500);
+            setTimeout(() => resumeTerminal(id), 500);
             toast(`Restarting "${state.agent.name}"`, 'info');
         }
 
@@ -1971,8 +2032,8 @@
                     { label: 'Layout: 2x2', cat: 'Layout', action: () => selectBuiltinLayout('2x2'), confirm: false },
                     { label: 'Save Layout', cat: 'Layout', action: () => saveCurrentLayout(), confirm: false },
                     { label: 'Restart All Agents', shortcut: '', cat: 'Bulk', action: async () => { toast('Restarting all agents…'); for (const [id] of agents) await restartAgent(id); toast('All agents restarted', 'success'); }, confirm: false },
-                    { label: 'Stop All Agents', shortcut: '', cat: 'Bulk', action: async () => { if (!confirm('Stop all running agents?')) return; toast('Stopping all agents…'); await fetch('/api/bulk/stop', { method: 'POST' }); await reloadAgents(); toast('All agents stopped', 'success'); }, confirm: true },
-                    { label: 'Start All Agents', shortcut: '', cat: 'Bulk', action: async () => { const ids = [...agents.keys()].filter(id => agents.get(id).status !== 'connected'); toast('Starting all agents…'); await fetch('/api/bulk/start', { method: 'POST' }); setTimeout(reloadAgents, 800); toast(`${ids.length} agents starting`, 'success'); }, confirm: false },
+                    { label: 'Stop All Agents', shortcut: '', cat: 'Bulk', action: async () => { if (!confirm('Stop all running agents?')) return; await quickStopAll(); }, confirm: true },
+                    { label: 'Start All Agents', shortcut: '', cat: 'Bulk', action: async () => { await quickStartAll(); }, confirm: false },
                     { label: 'Export Agents', cat: 'Data', action: () => window.open('/api/export', '_blank'), confirm: false },
                     { label: 'Import Agents', cat: 'Data', action: () => document.getElementById('import-file-input').click(), confirm: false },
                     { label: 'Toggle Multi-Select', cat: 'Agent', action: () => document.getElementById('multi-select-toggle').click(), confirm: false },
