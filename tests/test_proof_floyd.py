@@ -32,6 +32,7 @@ from _helpers import (
     ARTIFACTS_DIR,
     base_url,
     find_floyd_agent,
+    install_browser_auth,
     is_server_up,
     restart_launchd_tcc,
     wait_for_server,
@@ -117,6 +118,9 @@ def _run_one_iteration(idx: int, agent_id: str, agent_name: str, log_path: str, 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=False, slow_mo=30)
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        # Authenticate the browser the same way the HTTP suite does, so the proof
+        # runs against the app rather than stopping at the PIN lock screen.
+        install_browser_auth(ctx)
         page = ctx.new_page()
         try:
             page.goto(base_url(), wait_until="networkidle", timeout=20_000)

@@ -2,6 +2,10 @@
 
 These run in under 5 seconds against a live server and are the front line of regression
 detection. They do not exercise the UI; for that see `test_workflows_ui.py`.
+
+The server is PIN-gated (see tcc_auth.py), so `_client()` carries the session cookie the
+session-scoped conftest fixture redeemed. `_anon_client()` deliberately does not, and is
+used only to prove the gate still rejects unauthenticated callers.
 """
 
 from __future__ import annotations
@@ -9,14 +13,16 @@ from __future__ import annotations
 import time
 import uuid
 
-import httpx
-import pytest
-
-from _helpers import base_url, run_llm_do
+from _helpers import client as make_client, run_llm_do
 
 
 def _client():
-    return httpx.Client(base_url=base_url(), timeout=10.0)
+    return make_client(timeout=10.0)
+
+
+def _anon_client():
+    """No session cookie — exactly what an unauthenticated browser sends."""
+    return make_client(timeout=10.0, authed=False)
 
 
 def test_health_endpoint_returns_ok():
@@ -24,6 +30,50 @@ def test_health_endpoint_returns_ok():
         r = c.get("/api/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
+
+
+# ---- Auth gate -------------------------------------------------------------
+# The gate is production behaviour, not test scaffolding. These tests are the reason the
+# suite authenticates rather than the server being relaxed for tests: if any of them starts
+# passing as 200, the middleware has been weakened and this asserts it.
+
+
+def test_unauthenticated_api_request_is_rejected_with_401():
+    """No cookie -> 401 on a protected API route. This must never start passing as 200."""
+    with _anon_client() as c:
+        r = c.get("/api/agents")
+    assert r.status_code == 401, f"auth gate let an anonymous /api/agents through: {r.status_code}"
+    assert r.json().get("error") == "locked"
+
+
+def test_unauthenticated_websocket_route_is_rejected_with_401():
+    """The /ws surface is gated by the same middleware — an anonymous browser gets 401."""
+    with _anon_client() as c:
+        r = c.get("/ws")
+    assert r.status_code == 401
+
+
+def test_unauthenticated_index_serves_lock_screen_not_the_app():
+    """An anonymous GET / gets the PIN screen, never the terminal UI."""
+    with _anon_client() as c:
+        r = c.get("/")
+    assert r.status_code == 200
+    assert "Locked" in r.text
+    assert "<title>Terminal Control Center</title>" not in r.text
+
+
+def test_wrong_pin_is_rejected_with_401():
+    """A guessed PIN must not mint a session — proves the unlock path is a real check."""
+    with _anon_client() as c:
+        r = c.post("/auth/pin", json={"pin": "0000000000"})
+    assert r.status_code == 401
+
+
+def test_authenticated_request_succeeds_where_anonymous_is_rejected():
+    """Companion to the 401 test: the same route answers 200 once a session exists."""
+    with _client() as c:
+        r = c.get("/api/agents")
+    assert r.status_code == 200
 
 
 def test_openapi_spec_advertises_critical_endpoints():

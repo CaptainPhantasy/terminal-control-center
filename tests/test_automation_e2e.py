@@ -21,11 +21,12 @@ import uuid
 import httpx
 import pytest
 
-from _helpers import base_url
+from _helpers import client as make_client
 
 
 def _client():
-    return httpx.Client(base_url=base_url(), timeout=15.0)
+    """Authenticated client — the whole API is behind the PIN gate."""
+    return make_client(timeout=15.0)
 
 
 def _create_agent(c: httpx.Client, **kwargs) -> dict:

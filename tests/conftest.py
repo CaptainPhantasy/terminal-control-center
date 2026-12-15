@@ -5,7 +5,14 @@ from __future__ import annotations
 import os
 import pytest
 
-from _helpers import base_url, is_server_up, ARTIFACTS_DIR
+from _helpers import (
+    ARTIFACTS_DIR,
+    base_url,
+    client,
+    is_server_up,
+    session_cookies,
+    unlock,
+)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -17,6 +24,40 @@ def _ensure_server_up():
     """
     if not is_server_up(timeout=2.0):
         pytest.skip(f"TCC server not reachable at {base_url()} — start it before running tests")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ensure_authed(_ensure_server_up):
+    """Unlock once per session; the whole suite runs as an authenticated user.
+
+    Runs after the server check so an unreachable server still reports "skip", not a PIN
+    error. The app's auth gate stays fully in force — this redeems the PIN exactly as the
+    lock screen does and reuses the signed cookie for every test.
+    """
+    try:
+        unlock()
+    except Exception as exc:  # noqa: BLE001 — surface the real reason, do not mask as a test failure
+        pytest.exit(f"cannot authenticate to TCC at {base_url()}: {exc}", returncode=1)
+
+
+@pytest.fixture(scope="session")
+def cookies() -> dict:
+    """Session cookie jar for tests that build their own httpx client."""
+    return session_cookies()
+
+
+@pytest.fixture
+def api() -> "object":
+    """Authenticated httpx client, closed at teardown."""
+    with client(timeout=15.0) as c:
+        yield c
+
+
+@pytest.fixture
+def anon_api():
+    """Unauthenticated httpx client — a browser with no session. Used to prove the gate holds."""
+    with client(timeout=15.0, authed=False) as c:
+        yield c
 
 
 @pytest.fixture(scope="session")

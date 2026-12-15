@@ -28,6 +28,25 @@ pip install playwright pytest pytest-asyncio httpx
 playwright install chromium
 ```
 
+### Authentication
+
+TCC is behind a PIN gate (`tcc_auth.install_auth`). The suite authenticates the same way a
+person at the lock screen does: `tests/_helpers.py` reads the PIN and redeems it once at
+`POST /auth/pin`, caching the signed session cookie for the run. Every httpx client and every
+Playwright browser context then carries that cookie. There is no test-only bypass in the
+server, and none should ever be added.
+
+The PIN comes from, in order:
+
+1. `TCC_PIN` in the environment — use this when pointing the suite at a server whose PIN file
+   is not in this checkout.
+2. `.tcc-pin` next to `server.py` — the same file the server itself reads.
+
+If neither is available the session fixture exits with a clear message rather than letting 25
+tests fail on 401s. `test_api_smoke.py` also asserts the gate still rejects anonymous callers
+(401 on the API, the lock screen on `/`, 401 on a wrong PIN), so weakening the middleware to
+make tests pass will itself fail the suite.
+
 ## How to run
 
 ```bash

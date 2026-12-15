@@ -13,13 +13,21 @@ Run:
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 
 import pytest
 from playwright.sync_api import Page, sync_playwright, expect
 
-from _helpers import base_url, find_floyd_agent, list_agents, ARTIFACTS_DIR
+from _helpers import (
+    ARTIFACTS_DIR,
+    base_url,
+    client,
+    find_floyd_agent,
+    install_browser_auth,
+    list_agents,
+)
 
 
 # ---- Browser fixtures -------------------------------------------------------
@@ -40,6 +48,9 @@ def page(browser, artifacts_dir):
         viewport={"width": 1440, "height": 900},
         accept_downloads=True,
     )
+    # The UI is behind the same PIN gate as the API — load the session cookie into the
+    # browser so the tests exercise the app, not the lock screen.
+    install_browser_auth(ctx)
     p = ctx.new_page()
     console_log_path = os.path.join(artifacts_dir, "console.log")
     log_handle = open(console_log_path, "w")
@@ -96,6 +107,25 @@ def _focus_terminal(page: Page, agent_id: str) -> None:
     container = page.locator(f"#term-{agent_id}")
     container.scroll_into_view_if_needed()
     container.click()
+
+
+def _restart_and_wait(page: Page, agent_id: str, timeout: int = 25_000) -> None:
+    """Click restart and wait for the *new* session, not the stale connected dot.
+
+    `#dot-{id}.connected` is already true before the restart, so waiting on it returns
+    immediately and leaves the `.reconnect-overlay` covering the terminal — the next click
+    then hits the overlay instead of xterm and focus silently goes to <body>. Wait for the
+    dot to drop first, then for the overlay to be gone and the terminal refocused.
+    """
+    page.locator(f"#frame-{agent_id}").hover()
+    page.locator(f"#frame-{agent_id} [data-action='restart']").click()
+    expect(page.locator(f"#dot-{agent_id}")).not_to_have_class(
+        re.compile(r"\bconnected\b"), timeout=10_000
+    )
+    page.wait_for_selector(f"#dot-{agent_id}.connected", state="attached", timeout=timeout)
+    page.wait_for_selector(
+        f"#frame-{agent_id} .reconnect-overlay", state="detached", timeout=timeout
+    )
 
 
 def _sidebar_item_by_name(page: Page, name: str):
@@ -284,8 +314,8 @@ def test_workflow_2_add_use_delete_agent(page: Page, artifacts_dir):
     finally:
         # Cleanup safety net — if the test asserted out before delete
         try:
-            import httpx
-            httpx.delete(f"{base_url()}/api/agents/{agent_id}", timeout=5)
+            with client(timeout=5) as c:
+                c.delete(f"/api/agents/{agent_id}")
         except Exception:
             pass
 
@@ -334,15 +364,11 @@ def test_workflow_3_bounce_layout_broadcast(page: Page, artifacts_dir):
 
     # Step 7–8: restart primary
     page.wait_for_selector(f"#frame-{pid}", state="visible", timeout=10_000)
-    page.locator(f"#frame-{pid}").hover()
-    page.locator(f"#frame-{pid} [data-action='restart']").click()
-    page.wait_for_selector(f"#dot-{pid}.connected", state="attached", timeout=20_000)
+    _restart_and_wait(page, pid)
 
     # Step 9–10: restart secondary
     page.wait_for_selector(f"#frame-{sid}", state="visible", timeout=10_000)
-    page.locator(f"#frame-{sid}").hover()
-    page.locator(f"#frame-{sid} [data-action='restart']").click()
-    page.wait_for_selector(f"#dot-{sid}.connected", state="attached", timeout=20_000)
+    _restart_and_wait(page, sid)
 
     # Step 11–12: enable broadcast
     page.locator("#broadcast-toggle").click()
@@ -352,6 +378,16 @@ def test_workflow_3_bounce_layout_broadcast(page: Page, artifacts_dir):
     _focus_terminal(page, pid)
     # Wait briefly for both WSs to be fully ready
     time.sleep(1.0)
+
+    # A click that lands anywhere but xterm (e.g. a reconnect overlay) leaves focus on
+    # <body> and every keystroke below would evaporate. Assert focus explicitly so a
+    # regression reports itself here instead of as a confusing zero byte delta.
+    focused = page.evaluate(
+        "() => { const a = document.activeElement; return a ? a.className || a.tagName : ''; }"
+    )
+    assert "xterm" in focused.lower(), (
+        f"terminal did not take focus after clicking it (activeElement={focused!r})"
+    )
 
     # Snapshot pre-broadcast bytes + visible buffer for both agents.
     pre_p = page.evaluate("(id) => window.tccGetWSStats(id)", pid)
