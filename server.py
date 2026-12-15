@@ -6,6 +6,7 @@ import os
 import pty
 import shlex
 import struct
+import sys
 import termios
 import time
 import uuid
@@ -410,6 +411,20 @@ def _remove_launchd_plist(agent_id: str):
         logger.exception("Failed to remove launchd plist for agent %s", agent_id)
 
 
+def _unload_launchd_job(agent_id: str):
+    """Unload an agent's launchd job but KEEP the plist on disk.
+
+    Used when stopping/restarting a process: the job must not relaunch behind our back,
+    but the user's automation configuration has to survive a stop.
+    """
+    try:
+        plist_path = _get_plist_path(agent_id)
+        if os.path.exists(plist_path):
+            subprocess.run(["launchctl", "unload", plist_path], capture_output=True)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Cron utilities
 # ---------------------------------------------------------------------------
@@ -446,9 +461,10 @@ def compute_next_cron(expression: str, since: float | None = None) -> float | No
         return None
     minute_f, hour_f, day_f, month_f, wday_f = parts
 
-    # Normalize TZ offset for display but use naive UTC for computation
-    tz_offset = time.timezone if time.daylight == 0 else time.altzone
-    start = dt.datetime.fromtimestamp(since + tz_offset)
+    # Cron fields are wall-clock times in the host's local timezone. fromtimestamp() already
+    # returns local time and .timestamp() interprets a naive datetime as local, so no manual
+    # offset adjustment is needed — adding one made the schedule follow UTC instead.
+    start = dt.datetime.fromtimestamp(since)
     # Don't fire in the same minute we just computed
     candidate = start.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
 
@@ -460,8 +476,9 @@ def compute_next_cron(expression: str, since: float | None = None) -> float | No
         minute = candidate.minute
         wday = candidate.weekday()  # 0=Monday, 6=Sunday (cron uses 0=Sun)
 
-        # cron weekday: 0=Sun but weekday() returns 0=Mon
-        cron_wday = (wday + 6) % 7  # convert Mon-based to Sun-based
+        # cron weekday: 0=Sun, 1=Mon … 6=Sat; weekday() returns 0=Mon … 6=Sun,
+        # so Monday-based -> Sunday-based is `+1 mod 7` (Sunday 6 -> 0).
+        cron_wday = (wday + 1) % 7
 
         if not _matches_cron_field(month_f, month):
             # Advance to next valid month day
@@ -484,7 +501,7 @@ def compute_next_cron(expression: str, since: float | None = None) -> float | No
         if not _matches_cron_field(minute_f, minute):
             candidate += dt.timedelta(minutes=1)
             continue
-        return candidate.timestamp() - tz_offset
+        return candidate.timestamp()
     return None
 
 
@@ -497,7 +514,11 @@ def get_log_paths(agent_id: str) -> tuple[str, str]:
 
 
 def get_launchd_info(agent_id: str, agent: dict) -> dict:
-    """Get full launchd status info for an agent."""
+    """Get full launchd status info for an agent.
+
+    The launchd job state is reported under `launchd_status`; callers that also report the
+    PTY process state keep their own `status` field, which this must never clobber.
+    """
     plist_path = _get_plist_path(agent_id)
     plist_exists = os.path.exists(plist_path)
     loaded = False
@@ -534,7 +555,7 @@ def get_launchd_info(agent_id: str, agent: dict) -> dict:
     return {
         "loaded": loaded,
         "plist_exists": plist_exists,
-        "status": status_str,
+        "launchd_status": status_str,
         "pid": pid,
         "run_count": run_count,
         "last_run": last_run,
@@ -558,10 +579,12 @@ class ProcessHandle:
         "pty_reader_task",
         "scrollback",
         "scrollback_limit",
+        "total_bytes",
         "started_at",
         "restart_count",
         "fd_closed",
         "_reader_closed",
+        "intentional_stop",
         "last_output_at",
     )
 
@@ -572,9 +595,16 @@ class ProcessHandle:
         self.pty_reader_task: Optional[asyncio.Task] = None
         self.scrollback: bytearray = bytearray()
         self.scrollback_limit: int = 64 * 1024  # 64 KB ring
+        # Monotonic count of every byte ever appended. Unlike len(scrollback), which stops
+        # changing once the ring is full and old bytes are evicted, this never resets, so a
+        # caller watching for "new output" (the LLM run/answer actions) can always detect it.
+        self.total_bytes: int = 0
         self.started_at: float = time.time()
         self.restart_count: int = 0
         self.fd_closed: bool = False
+        # Set when a stop/restart/delete/shutdown tears this process down on purpose, so the
+        # reader's finally-block does not mistake it for a crash and auto-start a replacement.
+        self.intentional_stop: bool = False
         self.last_output_at: float = time.time()
 
     def close_fd(self):
@@ -586,8 +616,29 @@ class ProcessHandle:
             except OSError:
                 pass
 
+    @property
+    def output_pos(self) -> int:
+        """Absolute end-of-output position. Take this before sending input, then read
+        `output_since(pos)` afterwards — independent of scrollback eviction."""
+        return self.total_bytes
+
+    def output_since(self, pos: int) -> bytes:
+        """Return the raw bytes appended after absolute position `pos`.
+
+        `pos` is a value previously returned by `output_pos`. Bytes evicted from the ring are
+        not recoverable, so a position older than the retained window yields from the oldest
+        retained byte; the result is still correct for the common case where the caller asks
+        shortly after the output arrived.
+        """
+        retained_from = self.total_bytes - len(self.scrollback)
+        start = max(int(pos), retained_from)
+        if start >= self.total_bytes:
+            return b""
+        return bytes(self.scrollback[start - retained_from :])
+
     def append_scrollback(self, data: bytes):
         self.scrollback.extend(data)
+        self.total_bytes += len(data)
         self.last_output_at = time.time()
         if len(self.scrollback) > self.scrollback_limit:
             self.scrollback = self.scrollback[-self.scrollback_limit :]
@@ -698,8 +749,9 @@ async def pty_reader_loop(agent_id: str, handle: ProcessHandle):
             loop.remove_reader(fd)
         except Exception:
             pass
-        # Crash recovery: check BEFORE cleanup removes from running_processes
-        should_restart = await _maybe_restart(agent_id, handle)
+        # Crash recovery: check BEFORE cleanup removes from running_processes.
+        # A deliberate stop/restart/delete/shutdown is not a crash — never relaunch it.
+        should_restart = False if handle.intentional_stop else await _maybe_restart(agent_id, handle)
         await _cleanup_process(agent_id, handle)
         if should_restart:
             await _attempt_crash_restart(agent_id)
@@ -707,6 +759,8 @@ async def pty_reader_loop(agent_id: str, handle: ProcessHandle):
 
 async def _maybe_restart(agent_id: str, handle: ProcessHandle) -> bool:
     """Return True if agent should be auto-restarted (auto_start=true, under retry limit)."""
+    if handle.intentional_stop:
+        return False
     agents = load_agents()
     if agent_id not in agents:
         return False
@@ -805,11 +859,26 @@ async def spawn_process(agent_id: str, agent: dict) -> ProcessHandle:
     return handle
 
 
-async def kill_process(agent_id: str):
-    _remove_launchd_plist(agent_id)
+async def kill_process(agent_id: str, remove_plist: bool = False):
+    """Stop an agent's process. Configuration is preserved — this is a stop, not a delete.
+
+    `remove_plist` is only for the delete path; a stop or restart unloads the launchd job
+    (so it cannot relaunch on its own) but leaves the plist, and always leaves the agent
+    record, directory, command and environment untouched.
+    """
+    if remove_plist:
+        _remove_launchd_plist(agent_id)
+    else:
+        _unload_launchd_job(agent_id)
     handle = running_processes.pop(agent_id, None)
     if handle is None:
+        # Nothing to tear down. Still a successful stop: the agent is already stopped and its
+        # record and plist are untouched. (Returning here is what makes /stop idempotent.)
         return
+    # Mark the teardown as deliberate before anything else can observe it, so the PTY
+    # reader's finally-block suppresses crash recovery instead of relaunching an
+    # auto_start agent that the user just stopped, restarted, deleted, or shut down.
+    handle.intentional_stop = True
     # Update metrics before killing
     if agent_id in agent_metrics:
         agent_metrics[agent_id]["total_uptime"] += time.time() - handle.started_at
@@ -943,7 +1012,25 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 # LLM-First API layer (progressive disclosure design)
+import llm_api
 from llm_api import llm_router
+
+# Hand the router *this* module instance. Under `python server.py` this file is `__main__`,
+# so the router would otherwise import a second copy of the server and see an empty process
+# registry (terminals reported as stopped, duplicate spawns, stop unable to find the process).
+# Bind the object whose __dict__ IS this file's globals — the live module, whatever name the
+# interpreter gave it (`__main__`, `server`, or a dynamically executed probe name).
+_this_module = next(
+    (m for m in sys.modules.values() if getattr(m, "__dict__", None) is globals()),
+    None,
+)
+if _this_module is None:
+    # Executed without being registered in sys.modules: expose the real globals through a
+    # lightweight namespace so the router still reads the LIVE `running_processes`.
+    import types
+
+    _this_module = types.SimpleNamespace(**{k: v for k, v in globals().items() if not k.startswith("__")})
+llm_api.bind_server_state(_this_module)
 app.include_router(llm_router, prefix="/api/llm", tags=["LLM"])
 
 STATIC_DIR = "static"
@@ -1031,10 +1118,8 @@ async def delete_agent(agent_id: str):
     agents = load_agents()
     if agent_id not in agents:
         raise HTTPException(status_code=404, detail="Agent not found")
-    await kill_process(agent_id)
-    # Remove launchd plist before deleting the agent (the function is idempotent
-    # — safe to call even if no plist exists).
-    _remove_launchd_plist(agent_id)
+    # Deleting is the one path that legitimately removes the automation plist as well.
+    await kill_process(agent_id, remove_plist=True)
     del agents[agent_id]
     save_agents(agents)
     agent_metrics.pop(agent_id, None)
@@ -1076,6 +1161,8 @@ async def restart_agent(agent_id: str):
     if agent_id not in agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     await kill_process(agent_id)
+    # NOTE: restart leaves the agent record and its launchd plist intact — kill_process only
+    # unloads the job. The UI reconnects over the WebSocket, which respawns the process.
     # Increment restart count
     if agent_id not in agent_metrics:
         agent_metrics[agent_id] = {
@@ -1085,6 +1172,37 @@ async def restart_agent(agent_id: str):
         }
     agent_metrics[agent_id]["restart_count"] += 1
     return {"id": agent_id, "restarted": True}
+
+
+@app.post("/api/agents/{agent_id}/start")
+async def start_agent(agent_id: str):
+    """Start an agent's process. Idempotent: an already-running agent is left alone."""
+    agents = load_agents()
+    if agent_id not in agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    existing = running_processes.get(agent_id)
+    if existing is not None and existing.alive:
+        return {"id": agent_id, "started": False, "status": "running", "pid": existing.process.pid}
+    try:
+        handle = await spawn_process(agent_id, agents[agent_id])
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"id": agent_id, "started": True, "status": "running", "pid": handle.process.pid}
+
+
+@app.post("/api/agents/{agent_id}/stop")
+async def stop_agent(agent_id: str):
+    """Stop an agent's process without touching its saved configuration.
+
+    The agent record, directory, command, environment and automation settings all stay in
+    place — the terminal simply goes back to `stopped` until it is started again.
+    """
+    agents = load_agents()
+    if agent_id not in agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    was_running = agent_id in running_processes
+    await kill_process(agent_id)
+    return {"id": agent_id, "stopped": was_running, "status": "stopped", "configuration_preserved": True}
 
 
 @app.post("/api/agents/{agent_id}/resize")

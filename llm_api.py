@@ -94,12 +94,40 @@ class DoResponse(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
-# These get populated at import time by server.py's module scope
-# We import them lazily to avoid circular imports
+# The router must act on the *running* application's state, not a second copy.
+# `python server.py` / `make run` executes the server file as `__main__`, so a plain
+# `import server` here would re-execute it under a different module name and hand the
+# router a fresh, empty `running_processes` registry — the router would then report UI
+# terminals as stopped, refuse to read/stop them, and spawn duplicates the UI cannot see.
+# server.py calls `bind_server_state(sys.modules[__name__])` at import time, so whichever
+# module object is the live one is the one the router talks to.
+
+_bound_server_state = None
+
+
+def bind_server_state(module) -> None:
+    """Bind the router to the live server module instance (called by server.py)."""
+    global _bound_server_state
+    _bound_server_state = module
+
 
 def _get_server_state():
-    """Lazy import of server module state."""
+    """Return the live server module whose registries and helpers the router shares."""
+    global _bound_server_state
+    if _bound_server_state is not None:
+        return _bound_server_state
+    import sys
+
+    # Prefer an already-executed server module (covers a server.py imported normally),
+    # then fall back to executing it as `server`. Never re-executes a running __main__.
+    for name in ("server", "__main__"):
+        module = sys.modules.get(name)
+        if module is not None and hasattr(module, "running_processes"):
+            _bound_server_state = module
+            return module
     import server
+
+    _bound_server_state = server
     return server
 
 
@@ -342,8 +370,10 @@ async def _action_run(req: DoRequest) -> DoResponse:
                 actions_available=["list"],
             )
 
-    # Record position before sending input
-    before_len = len(handle.scrollback)
+    # Record the monotonic output position before sending input. This is NOT len(scrollback):
+    # once the 256 KiB ring is full, append_scrollback() evicts as it appends and that length
+    # never changes again, which would freeze change-detection and make the final slice empty.
+    before_pos = handle.output_pos
 
     # Send input (auto-append newline if missing)
     command = req.input
@@ -366,7 +396,7 @@ async def _action_run(req: DoRequest) -> DoResponse:
     wait_until_text = req.wait_until
     start_time = time.time()
     last_change_time = start_time
-    last_seen_len = before_len
+    last_seen_pos = before_pos
     matched_text = None
 
     while True:
@@ -376,13 +406,13 @@ async def _action_run(req: DoRequest) -> DoResponse:
 
         await asyncio.sleep(0.1)
 
-        current_len = len(handle.scrollback)
-        if current_len != last_seen_len:
+        current_pos = handle.output_pos
+        if current_pos != last_seen_pos:
             # New output since last check
-            last_seen_len = current_len
+            last_seen_pos = current_pos
             last_change_time = time.time()
 
-            new_bytes = bytes(handle.scrollback[before_len:])
+            new_bytes = handle.output_since(before_pos)
             new_text = strip_ansi(new_bytes.decode("utf-8", errors="replace"))
 
             # Check wait_until condition
@@ -393,12 +423,12 @@ async def _action_run(req: DoRequest) -> DoResponse:
         # If no wait_until, settle when output is stable for 0.5s
         if not wait_until_text:
             idle_time = time.time() - last_change_time
-            if idle_time > 0.5 and last_seen_len > before_len:
+            if idle_time > 0.5 and last_seen_pos > before_pos:
                 break
 
     # Capture the new output
     elapsed_ms = int((time.time() - start_time) * 1000)
-    new_output_bytes = bytes(handle.scrollback[before_len:])
+    new_output_bytes = handle.output_since(before_pos)
     new_output = strip_ansi(new_output_bytes.decode("utf-8", errors="replace"))
 
     # Clean up: remove the echoed command from output
@@ -604,8 +634,8 @@ async def _action_answer(req: DoRequest) -> DoResponse:
             actions_available=["start", "list"],
         )
 
-    # Record position
-    before_len = len(handle.scrollback)
+    # Record the monotonic output position (see _action_run for why this is not len(scrollback))
+    before_pos = handle.output_pos
 
     # Send the answer with newline
     answer = req.input
@@ -626,6 +656,7 @@ async def _action_answer(req: DoRequest) -> DoResponse:
     timeout_seconds = req.timeout or 5
     start_time = time.time()
     last_change_time = start_time
+    last_seen_pos = before_pos
 
     while True:
         elapsed = time.time() - start_time
@@ -634,18 +665,19 @@ async def _action_answer(req: DoRequest) -> DoResponse:
 
         await asyncio.sleep(0.1)
 
-        current_len = len(handle.scrollback)
-        if current_len != before_len:
+        current_pos = handle.output_pos
+        if current_pos != last_seen_pos:
+            last_seen_pos = current_pos
             last_change_time = time.time()
 
         # Settle after 0.5s of no new output
         idle_time = time.time() - last_change_time
-        if idle_time > 0.5 and current_len > before_len:
+        if idle_time > 0.5 and current_pos > before_pos:
             break
 
     # Get new output
     elapsed_ms = int((time.time() - start_time) * 1000)
-    new_output_bytes = bytes(handle.scrollback[before_len:])
+    new_output_bytes = handle.output_since(before_pos)
     new_output = strip_ansi(new_output_bytes.decode("utf-8", errors="replace")).strip()
 
     state, last_line = _get_state_for_handle(handle, agent.get("name", ""))

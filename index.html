@@ -617,7 +617,12 @@
         let multiSelectMode = false;
         const selectedAgents = new Set();
         let activeTagFilter = null;
-        let currentLayout = localStorage.getItem('tcc-layout') || 'auto';
+        // The only values `currentLayout` may take. Each maps 1:1 to a `.layout-*` CSS rule.
+        const BUILTIN_LAYOUTS = new Set(['auto', '1x1', '2x1', '3x1', '2x2']);
+        let savedLayoutPref = localStorage.getItem('tcc-layout') || 'auto';
+        // Never trust localStorage to hold a valid identifier (an older build could have persisted
+        // a preset name here); fall back to 'auto' rather than build an undefined CSS class.
+        let currentLayout = BUILTIN_LAYOUTS.has(savedLayoutPref) ? savedLayoutPref : 'auto';
         let dragSrcId = null;
 
         // ---- Write queue ----
@@ -734,6 +739,10 @@
 
         // ---- Layout ----
         let savedLayouts = {};
+        // `currentLayout` is ALWAYS a built-in grid identifier ('auto' | '1x1' | '2x1' | '3x1' | '2x2'):
+        // applyLayout() turns it into a CSS class `layout-${currentLayout}`, so a preset's free-text
+        // name must never be stored here. Which saved preset (if any) is active is tracked separately.
+        let currentPreset = null;
 
         async function loadLayoutPresets() {
             try {
@@ -756,6 +765,8 @@
                 opt.dataset.preset = name;
                 sel.appendChild(opt);
             });
+            // Keep the dropdown showing the active preset, or the active built-in layout.
+            sel.value = currentPreset && savedLayouts[currentPreset] ? currentPreset : currentLayout;
         }
 
         async function saveCurrentLayout() {
@@ -765,17 +776,19 @@
             const agentOrder = [...grid.children]
                 .map(f => f.id.replace('frame-', ''))
                 .filter(id => agents.has(id));
-            const data = { name: name.trim(), layout: currentLayout, view: currentView, agent_order: agentOrder };
+            const presetName = name.trim();
+            const data = { name: presetName, layout: currentLayout, view: currentView, agent_order: agentOrder };
             const r = await fetch('/api/layouts', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data),
             });
             if (r.ok) {
-                savedLayouts[name.trim()] = data;
+                savedLayouts[presetName] = data;
+                // The grid on screen is unchanged, so currentLayout stays exactly what it was.
+                // Only the "which preset is selected" bookkeeping moves to the new name.
+                currentPreset = presetName;
                 rebuildLayoutSelect();
-                document.getElementById('layout-select').value = name.trim();
-                currentLayout = name.trim();
                 toast(`Layout "${name}" saved`, 'success');
             } else {
                 toast('Failed to save layout', 'error');
@@ -786,9 +799,11 @@
             const preset = savedLayouts[name];
             if (!preset) return;
             const { layout, view, agent_order } = preset;
+            // `layout` in a preset is the built-in identifier it was saved with — never the name.
             currentLayout = layout || 'auto';
+            currentPreset = name;
             currentView = view || 'grid';
-            document.getElementById('layout-select').value = layout;
+            document.getElementById('layout-select').value = name;
             document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === currentView));
             applyLayout();
             if (agent_order && agent_order.length > 0) {
@@ -813,19 +828,30 @@
                 if (savedLayouts[val]) {
                     restoreLayout(val);
                 } else {
-                    currentLayout = val;
-                    localStorage.setItem('tcc-layout', currentLayout);
-                    applyLayout();
-                    requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
+                    selectBuiltinLayout(val);
                 }
             });
             document.getElementById('save-layout-btn').addEventListener('click', saveCurrentLayout);
+        }
+        // Switch to one of the built-in grid layouts. Choosing a built-in means no saved preset
+        // is active any more, so the dropdown and currentPreset are both reset.
+        function selectBuiltinLayout(id) {
+            if (!BUILTIN_LAYOUTS.has(id)) return;
+            currentPreset = null;
+            currentLayout = id;
+            localStorage.setItem('tcc-layout', currentLayout);
+            document.getElementById('layout-select').value = id;
+            applyLayout();
+            requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} }));
         }
         function applyLayout() {
             const grid = document.getElementById('grid-container');
             grid.classList.remove('layout-1x1', 'layout-2x1', 'layout-3x1', 'layout-2x2');
             if (currentView === 'tabs') return;
-            if (currentLayout !== 'auto') {
+            // currentLayout is only ever one of the built-in identifiers (see its declaration),
+            // so this can no longer produce `layout-My Layout` (InvalidCharacterError) or an
+            // undefined class that silently drops the column arrangement.
+            if (BUILTIN_LAYOUTS.has(currentLayout)) {
                 grid.classList.add('layout-' + currentLayout);
             }
         }
@@ -1022,6 +1048,11 @@
                 list.forEach(agent => {
                     if (!existingIds.has(agent.id)) {
                         createFrame(agent);
+                    } else {
+                        // Keep the already-mounted terminals, but refresh their metadata (name,
+                        // tags, pin) so tag renames/deletes and other edits show up in the UI.
+                        const s = agents.get(agent.id);
+                        if (s) s.agent = agent;
                     }
                 });
             } catch {}
@@ -1052,17 +1083,77 @@
                     body.innerHTML = '<div style="text-align:center;opacity:0.5;padding:20px;">No tags yet. Add tags to agents.</div>';
                     return;
                 }
-                body.innerHTML = tags.map(t => `
-                    <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
-                        <span style="flex:1;font-size:0.85rem;">${esc(t)}</span>
-                        <span style="font-size:0.7rem;opacity:0.5;margin-right:6px;">${tagCounts[t] || 0} agent${tagCounts[t] !== 1 ? 's' : ''}</span>
-                        <input type="text" id="tag-rename-${esc(t)}" placeholder="New name" style="flex:0 0 120px;background:var(--bg-input);border:1px solid var(--border);color:var(--text-bright);padding:3px 6px;border-radius:3px;font-size:0.8rem;">
-                        <button class="btn btn-sm" onclick="(async()=>{const n=document.getElementById('tag-rename-${esc(t)}').value.trim();if(!n)return;const r=await fetch('/api/tags/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({old_name:'${esc(t)}',new_name:n})});if(r.ok){await renderTagManager();rebuildTagFilter();}else{const e=await r.json();toast(e.detail||'Rename failed','error');}})()">Rename</button>
-                        <button class="btn btn-sm" onclick="(async()=>{const r=await fetch('/api/tags/${encodeURIComponent(t)}',{method:'DELETE'});if(r.ok){await renderTagManager();rebuildTagFilter();}else{toast('Delete failed','error');}})()" style="color:var(--red)">Delete</button>
-                    </div>`).join('');
+                body.innerHTML = '';
+                tags.forEach(t => body.appendChild(buildTagRow(t, tagCounts[t] || 0)));
             } catch {
                 body.innerHTML = '<div style="text-align:center;opacity:0.5;padding:20px;">Failed to load tags</div>';
             }
+        }
+
+        // Rename / delete a tag on the server, then refresh the dialog and the filter chips.
+        // These are ordinary functions in the IIFE's scope — never inline `onclick` strings,
+        // which the browser evaluates in global scope where the refresh helpers do not exist.
+        async function renameTag(oldName, newName) {
+            newName = (newName || '').trim();
+            if (!newName) return;
+            let r;
+            try {
+                r = await fetch('/api/tags/rename', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ old_name: oldName, new_name: newName }),
+                });
+            } catch { toast('Rename failed', 'error'); return; }
+            if (!r.ok) { const e = await r.json().catch(() => ({})); toast(e.detail || 'Rename failed', 'error'); return; }
+            await refreshTagsEverywhere();
+        }
+
+        async function deleteTag(tagName) {
+            let r;
+            try {
+                r = await fetch(`/api/tags/${encodeURIComponent(tagName)}`, { method: 'DELETE' });
+            } catch { toast('Delete failed', 'error'); return; }
+            if (!r.ok) { toast('Delete failed', 'error'); return; }
+            // A deleted tag can no longer be the active filter.
+            if (activeTagFilter === tagName) activeTagFilter = null;
+            await refreshTagsEverywhere();
+        }
+
+        async function refreshTagsEverywhere() {
+            // The tag chips are built from the in-memory `agents` Map, so a server-side rename
+            // or delete is invisible until the agent list is re-fetched. Reload it first, then
+            // redraw the dialog and the chips from the fresh data.
+            await reloadAgents();
+            await renderTagManager();
+            rebuildTagFilter();
+            applyTagFilter();
+        }
+
+        function buildTagRow(tag, count) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);';
+            const label = document.createElement('span');
+            label.style.cssText = 'flex:1;font-size:0.85rem;';
+            label.textContent = tag;
+            const uses = document.createElement('span');
+            uses.style.cssText = 'font-size:0.7rem;opacity:0.5;margin-right:6px;';
+            uses.textContent = `${count} agent${count !== 1 ? 's' : ''}`;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.placeholder = 'New name';
+            input.style.cssText = 'flex:0 0 120px;background:var(--bg-input);border:1px solid var(--border);color:var(--text-bright);padding:3px 6px;border-radius:3px;font-size:0.8rem;';
+            const renameBtn = document.createElement('button');
+            renameBtn.className = 'btn btn-sm';
+            renameBtn.textContent = 'Rename';
+            renameBtn.addEventListener('click', () => renameTag(tag, input.value));
+            input.addEventListener('keydown', e => { if (e.key === 'Enter') renameTag(tag, input.value); });
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'btn btn-sm';
+            deleteBtn.style.color = 'var(--red)';
+            deleteBtn.textContent = 'Delete';
+            deleteBtn.addEventListener('click', () => deleteTag(tag));
+            row.append(label, uses, input, renameBtn, deleteBtn);
+            return row;
         }
 
         function initPresets() {
@@ -1470,20 +1561,36 @@
         }
 
         // ---- FEATURE: Quick start/stop all agents ----
+        // Uses the bulk endpoints that actually exist on the server (/api/bulk/start,
+        // /api/bulk/stop) and checks the HTTP status — fetch() resolves on 4xx/5xx, so a
+        // bare await would report success for a request the server never served.
         async function quickStartAll() {
             const ids = [...agents.keys()];
             toast(`Starting ${ids.length} agent${ids.length !== 1 ? 's' : ''}…`, 'info');
-            for (const id of ids) {
-                try { await fetch(`/api/agents/${id}/start`, { method: 'POST' }); } catch {}
-            }
-            toast('All agents started', 'info');
+            let ok = false;
+            try {
+                const r = await fetch('/api/bulk/start', { method: 'POST' });
+                ok = r.ok;
+            } catch {}
+            if (!ok) { toast('Start all failed', 'error'); return; }
+            setTimeout(reloadAgents, 800);
+            toast('All agents started', 'success');
         }
 
         async function quickStopAll() {
+            let ok = false;
             try {
-                await fetch('/api/agents/bulk-stop', { method: 'POST' });
-                toast('All agents stopped', 'info');
-            } catch { toast('Stop all failed', 'error'); }
+                const r = await fetch('/api/bulk/stop', { method: 'POST' });
+                ok = r.ok;
+            } catch {}
+            if (!ok) { toast('Stop all failed', 'error'); return; }
+            agents.forEach((s, id) => {
+                s.stoppedByUser = true;
+                clearTimeout(s.reconnectTimer);
+                try { if (s.ws) s.ws.close(); } catch {}
+                setStatus(id, 'stopped');
+            });
+            toast('All agents stopped', 'success');
         }
 
         // ---- FEATURE: Swipe navigation between terminals (mobile) ----
@@ -1546,6 +1653,8 @@
         function connectWS(agentId) {
             const state = agents.get(agentId);
             if (!state) return;
+            // An explicit connect means "run this terminal" again, so lift the stop guard here.
+            state.stoppedByUser = false;
 
             const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
             const ws = new WebSocket(`${protocol}//${location.host}/ws/${agentId}`);
@@ -1612,6 +1721,9 @@
             ws.onclose = () => {
                 clearInterval(state.bufPollTimer);
                 const wasConnected = state.status === 'connected';
+                // A deliberate stop must stay stopped: reconnecting would respawn the PTY
+                // on the server (the WS handler auto-starts), silently undoing the stop.
+                if (state.stoppedByUser) { setStatus(agentId, 'stopped'); return; }
                 setStatus(agentId, 'disconnected');
                 state.writeQueue('\r\n\x1b[90m[Disconnected]\x1b[0m\r\n');
                 if (wasConnected) notifyPush('TCC', `${state.agent.label || state.agent.name} disconnected`, 'disconnect');
@@ -1651,6 +1763,7 @@
         async function doDeleteAgent(id) {
             const state = agents.get(id);
             if (!state) return;
+            state.stoppedByUser = true;  // never reconnect a terminal we are disposing
             clearTimeout(state.reconnectTimer);
             try { if (state.ws) state.ws.close(); } catch {}
             try {
@@ -1682,9 +1795,29 @@
             }, 200);
         }
 
+        // Stop the process only. The agent record, command, directory, env and automation
+        // settings stay on the server — deleting is a separate, confirmed action.
+        async function stopAgent(id) {
+            const state = agents.get(id);
+            if (!state) return;
+            state.stoppedByUser = true;
+            clearTimeout(state.reconnectTimer);
+            try { if (state.ws) state.ws.close(); } catch {}
+            let ok = false;
+            try {
+                const r = await fetch(`/api/agents/${id}/stop`, { method: 'POST' });
+                ok = r.ok;
+            } catch {}
+            if (!ok) { toast(`Failed to stop "${state.agent.name}"`, 'error'); return; }
+            setStatus(id, 'stopped');
+            state.term.write('\r\n\x1b[90m[Stopped]\x1b[0m\r\n');
+            toast(`Stopped "${state.agent.name}"`, 'success');
+        }
+
         async function restartAgent(id) {
             const state = agents.get(id);
             if (!state) return;
+            state.stoppedByUser = true;  // suppress the close-triggered reconnect below
             clearTimeout(state.reconnectTimer);
             try { if (state.ws) state.ws.close(); } catch {}
             try {
@@ -1831,11 +1964,11 @@
                     { label: 'Toggle Broadcast Mode', cat: 'Terminal', action: () => document.getElementById('broadcast-toggle').click(), confirm: false },
                     { label: 'Grid View', cat: 'View', action: () => { currentView = 'grid'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'grid')); applyView(); }, confirm: false },
                     { label: 'Tab View', cat: 'View', action: () => { currentView = 'tabs'; document.querySelectorAll('.view-toggle button').forEach(b => b.classList.toggle('active', b.dataset.view === 'tabs')); applyView(); }, confirm: false },
-                    { label: 'Layout: Auto', cat: 'Layout', action: () => { document.getElementById('layout-select').value = 'auto'; currentLayout = 'auto'; localStorage.setItem('tcc-layout', 'auto'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
-                    { label: 'Layout: 1x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '1x1'; currentLayout = '1x1'; localStorage.setItem('tcc-layout', '1x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
-                    { label: 'Layout: 2x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x1'; currentLayout = '2x1'; localStorage.setItem('tcc-layout', '2x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
-                    { label: 'Layout: 3x1', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '3x1'; currentLayout = '3x1'; localStorage.setItem('tcc-layout', '3x1'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
-                    { label: 'Layout: 2x2', cat: 'Layout', action: () => { document.getElementById('layout-select').value = '2x2'; currentLayout = '2x2'; localStorage.setItem('tcc-layout', '2x2'); applyLayout(); requestAnimationFrame(() => agents.forEach(s => { try { s.fitAddon.fit(); } catch {} })); }, confirm: false },
+                    { label: 'Layout: Auto', cat: 'Layout', action: () => selectBuiltinLayout('auto'), confirm: false },
+                    { label: 'Layout: 1x1', cat: 'Layout', action: () => selectBuiltinLayout('1x1'), confirm: false },
+                    { label: 'Layout: 2x1', cat: 'Layout', action: () => selectBuiltinLayout('2x1'), confirm: false },
+                    { label: 'Layout: 3x1', cat: 'Layout', action: () => selectBuiltinLayout('3x1'), confirm: false },
+                    { label: 'Layout: 2x2', cat: 'Layout', action: () => selectBuiltinLayout('2x2'), confirm: false },
                     { label: 'Save Layout', cat: 'Layout', action: () => saveCurrentLayout(), confirm: false },
                     { label: 'Restart All Agents', shortcut: '', cat: 'Bulk', action: async () => { toast('Restarting all agents…'); for (const [id] of agents) await restartAgent(id); toast('All agents restarted', 'success'); }, confirm: false },
                     { label: 'Stop All Agents', shortcut: '', cat: 'Bulk', action: async () => { if (!confirm('Stop all running agents?')) return; toast('Stopping all agents…'); await fetch('/api/bulk/stop', { method: 'POST' }); await reloadAgents(); toast('All agents stopped', 'success'); }, confirm: true },
@@ -1851,7 +1984,7 @@
                     cmds.push({ label: `Focus: ${s.agent.name}`, shortcut: '', cat: 'Focus', action: () => { if (currentView === 'tabs') { activeTabId = id; applyView(); } s.frame.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); s.term.focus(); }, confirm: false });
                     cmds.push({ label: `Restart: ${s.agent.name}`, shortcut: '', cat: 'Agent', action: () => restartAgent(id), confirm: false });
                     cmds.push({ label: `Fullscreen: ${s.agent.name}`, shortcut: '', cat: 'View', action: () => toggleFullscreen(id), confirm: false });
-                    cmds.push({ label: `Stop: ${s.agent.name}`, shortcut: '', cat: 'Agent', action: async () => { const r = await fetch(`/api/agents/${id}`, { method: 'DELETE' }); if (r.ok) { agents.get(id)?.term?.dispose(); agents.get(id)?.frame?.remove(); agents.delete(id); updateAgentList(); rebuildTagFilter(); toast(`Stopped "${s.agent.name}"`, 'success'); } }, confirm: false });
+                    cmds.push({ label: `Stop: ${s.agent.name}`, shortcut: '', cat: 'Agent', action: () => stopAgent(id), confirm: false });
                 });
                 return cmds;
             }

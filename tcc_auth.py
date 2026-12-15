@@ -5,6 +5,7 @@ Locks the UI + REST API + WebSocket behind a macOS LocalAuthentication unlock
 stdlib HMAC-signed cookie — no external dependencies. Pairs with binding to 127.0.0.1.
 """
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -131,8 +132,13 @@ def install_auth(app) -> None:
     async def _unlock() -> JSONResponse:
         if not AUTH_BIN.exists():
             return JSONResponse({"ok": False, "error": "auth helper missing"}, status_code=500)
+        # The helper blocks on the macOS authentication prompt for as long as the user takes
+        # (up to the 120s cap). Run it off the event loop so PTY readers, WebSocket input and
+        # other API calls — including a PIN unlock from a phone — keep working meanwhile.
         try:
-            proc = subprocess.run([str(AUTH_BIN)], timeout=120)
+            proc = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: subprocess.run([str(AUTH_BIN)], timeout=120)
+            )
         except subprocess.TimeoutExpired:
             return JSONResponse({"ok": False, "error": "timeout"}, status_code=408)
         if proc.returncode == 0:
