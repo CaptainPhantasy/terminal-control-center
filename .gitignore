@@ -6,10 +6,16 @@ __pycache__/
 # Runtime data
 agents.json
 templates.json
+state.json
+layouts.json
 
 # Dotfiles
 .env*
 !.env.example
+
+# Secrets — auth signing key + unlock PIN (NEVER commit; leaking .tcc-secret allows forging session cookies)
+.tcc-secret
+.tcc-pin
 
 # OS
 .DS_Store
@@ -19,7 +25,12 @@ templates.json
 *.backup
 *.zip
 test-screenshots/
+tests/artifacts/
 
 # Floyd AI configuration
 .pi/
 .pi-lens/
+
+# Retired governance archives. These are stale copies of the whole repository
+# report, and the report carries the live .tcc-pin value in plain text.
+.supercache.retired-*/
