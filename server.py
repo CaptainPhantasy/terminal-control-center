@@ -448,12 +448,21 @@ def _matches_cron_field(field_val: str, cron_val: int) -> bool:
 
 
 def compute_next_cron(expression: str, since: float | None = None) -> float | None:
-    """Compute the next Unix timestamp this cron expression will fire.
+    """Compute the next Unix timestamp this cron expression will fire, strictly after `since`.
     expression: "min hour day month wday" (5 fields).
     Respects TZ from environment. Scans up to 1 year ahead.
+
+    Cron fields are wall-clock times in the host's local timezone, but the scan itself is
+    done in UTC, one minute at a time, and each candidate is projected to local time only to
+    read its wall-clock fields. UTC is unambiguous and monotonic, so the scan walks both
+    occurrences of the repeated hour at the end of daylight saving time as distinct instants
+    in order. Naive local arithmetic does not: `datetime + timedelta` and `.replace()` reset
+    `fold`, so a candidate that started in the second 01:xx is read as the first 01:xx and
+    the function can return a timestamp before `since` (the job then fires every tick).
+    Because the candidate starts one minute after `since` and only ever moves forward, the
+    result is strictly greater than `since`.
     """
     import datetime as dt
-    import calendar
     if since is None:
         since = time.time()
     parts = expression.strip().split()
@@ -461,42 +470,42 @@ def compute_next_cron(expression: str, since: float | None = None) -> float | No
         return None
     minute_f, hour_f, day_f, month_f, wday_f = parts
 
-    # Cron fields are wall-clock times in the host's local timezone. fromtimestamp() already
-    # returns local time and .timestamp() interprets a naive datetime as local, so no manual
-    # offset adjustment is needed — adding one made the schedule follow UTC instead.
-    start = dt.datetime.fromtimestamp(since)
-    # Don't fire in the same minute we just computed
+    # Start at the first whole minute strictly after `since`, in UTC.
+    start = dt.datetime.fromtimestamp(since, dt.timezone.utc)
     candidate = start.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
 
     for _ in range(366 * 24 * 60):  # max 1 year of minutes
-        year = candidate.year
-        month = candidate.month
-        day = candidate.day
-        hour = candidate.hour
-        minute = candidate.minute
-        wday = candidate.weekday()  # 0=Monday, 6=Sunday (cron uses 0=Sun)
+        # Wall-clock fields of this instant in the host's local timezone.
+        local = candidate.astimezone()
+        year = local.year
+        month = local.month
+        day = local.day
+        hour = local.hour
+        minute = local.minute
+        wday = local.weekday()  # 0=Monday, 6=Sunday (cron uses 0=Sun)
 
         # cron weekday: 0=Sun, 1=Mon … 6=Sat; weekday() returns 0=Mon … 6=Sun,
         # so Monday-based -> Sunday-based is `+1 mod 7` (Sunday 6 -> 0).
         cron_wday = (wday + 1) % 7
 
         if not _matches_cron_field(month_f, month):
-            # Advance to next valid month day
-            days_in_month = calendar.monthrange(year, month)[1]
-            candidate = candidate.replace(day=min(day, days_in_month)) + dt.timedelta(days=31)
-            candidate = candidate.replace(day=1, hour=0, minute=0)
+            # Advance to local midnight on the first day of the next month. Build that date
+            # from (year, month) directly: `replace(day=31) + 31 days` overflows in December.
+            nxt_year, nxt_month = (year + 1, 1) if month == 12 else (year, month + 1)
+            if nxt_year > dt.MAXYEAR:
+                return None  # past the representable horizon: nothing matches
+            candidate = local.replace(
+                year=nxt_year, month=nxt_month, day=1, hour=0, minute=0
+            ).astimezone(dt.timezone.utc)
             continue
         if not _matches_cron_field(day_f, day):
-            candidate += dt.timedelta(days=1)
-            candidate = candidate.replace(hour=0, minute=0)
+            candidate = local.replace(hour=0, minute=0).astimezone(dt.timezone.utc) + dt.timedelta(days=1)
             continue
         if not _matches_cron_field(wday_f, cron_wday):
-            candidate += dt.timedelta(days=1)
-            candidate = candidate.replace(hour=0, minute=0)
+            candidate = local.replace(hour=0, minute=0).astimezone(dt.timezone.utc) + dt.timedelta(days=1)
             continue
         if not _matches_cron_field(hour_f, hour):
-            candidate += dt.timedelta(hours=1)
-            candidate = candidate.replace(minute=0)
+            candidate = local.replace(minute=0).astimezone(dt.timezone.utc) + dt.timedelta(hours=1)
             continue
         if not _matches_cron_field(minute_f, minute):
             candidate += dt.timedelta(minutes=1)
